@@ -329,9 +329,12 @@ sudo systemctl disable dphys-swapfile
 
 ### 5. Install the Adafruit RGB Matrix Bonnet
 
+You can solder a bridge between GPIO 4 and 18 to enable PWM for less screen flicker and smoother scrolling. It is optional — it will work without the bridge.
+
 Install the Python installer dependency and run the Adafruit setup script:
 
 ```bash
+cd ~
 sudo pip3 install adafruit-python-shell --break-system-packages
 wget https://github.com/adafruit/Raspberry-Pi-Installer-Scripts/raw/main/rgb-matrix.py
 python3 -m venv --system-site-packages env
@@ -339,18 +342,17 @@ source env/bin/activate
 sudo -E env PATH=$PATH python3 rgb-matrix.py
 ```
 
-You can solder a bridge between GPIO 4 and 18 to enable PWM for less screen flicker and smoother scrolling. It is optional — it will work without the bridge.
-
 **During the script:**
 - Interface board type: **Bonnet** (Option 1)
 - **Quality** if you soldered the jumper, **Convenience** if not
 - 2 to the dedicated core
 
-After the script completes, copy the rgbmatrix module to system Python so it works without a venv:
+After the script completes (and after rebooting, if it asks you to), copy the rgbmatrix module to system Python so it works without a venv:
 
 ```bash
-sudo cp -r /home/flight/rpi-rgb-led-matrix/env/lib/python3.13/site-packages/rgbmatrix /usr/lib/python3/dist-packages/
-python3 -c "import rgbmatrix; print('ok')"
+deactivate 2>/dev/null
+sudo cp -r ~/env/lib/python3*/site-packages/rgbmatrix /usr/lib/python3/dist-packages/
+cd ~ && python3 -c "import rgbmatrix; print('ok')"
 ```
 
 You should see `ok` printed. If not, do not continue.
@@ -486,22 +488,13 @@ You can only do so **IF** the clock is running. So start it and then in a broswe
 
 # 15. Enable the web UI restart button
 
-If you want the **Restart App** button in the web config page to work, you need to allow your user to restart the service without a password:
+If you want the **Restart App** button and the WiFi settings in the web config page to work, your user needs permission to run those commands without a password. Run this one command:
 
 ```bash
-sudo visudo
+echo "$(whoami) ALL=(ALL) NOPASSWD: /bin/systemctl restart its-a-plane, /usr/bin/nmcli" | sudo tee /etc/sudoers.d/its-a-plane && sudo chmod 440 /etc/sudoers.d/its-a-plane && sudo visudo -c
 ```
 
-This opens a text editor. Scroll to the very bottom and add this line (replace `pi` with your actual username — same as what `whoami` showed you):
-
-```
-pi ALL=(ALL) NOPASSWD: /bin/systemctl restart its-a-plane
-# nmcli (NetworkManager / Raspberry Pi OS Bookworm+)
-pi ALL=(ALL) NOPASSWD: /usr/bin/nmcli
-
-```
-
-Save and exit (ctrl x, y, enter). Now the web UI restart button will work.
+It fills in your username automatically. You should see a line ending in `parsed OK`. Now the web UI restart button will work.
 
 ---
 
