@@ -80,18 +80,33 @@
   <div class="row-cell"><span class="status-data">DATA</span></div>
 </a>
 
+<a class="board-row" href="/unknowns">
+  <div class="row-cell time" id="t5">--:--</div>
+  <div class="row-cell">UNKNOWN AIRLINES &amp; AIRPORTS</div>
+  <div class="row-cell flight">LOG06</div>
+  <div class="row-cell gate">--</div>
+  <div class="row-cell"><span class="status-warn" id="unknowns-badge">DATA</span></div>
+</a>
+
 <script>
   function updateClock() {
     const now = new Date(), pad = n => String(n).padStart(2,'0');
     const base = now.getHours() * 60 + now.getMinutes();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       const m = base + i * 5;
-      const el = document.getElementById('t'+i);
-      if (el) el.textContent = `${pad(Math.floor(m/60)%24)}:${pad(m%60)}`;
+      document.getElementById('t'+i).textContent = `${pad(Math.floor(m/60)%24)}:${pad(m%60)}`;
     }
   }
   updateClock();
   setInterval(updateClock, 1000);
+
+  // Show count of unknowns on the badge
+  fetch('/api/unknowns').then(r=>r.json()).then(d=>{
+    const count = Object.keys(d.airlines||{}).length + Object.keys(d.airports||{}).length + Object.keys(d.aircraft||{}).length;
+    const badge = document.getElementById('unknowns-badge');
+    if (count > 0) { badge.textContent = `${count} PENDING`; badge.style.color = 'var(--orange)'; }
+    else { badge.textContent = 'CLEAR'; badge.style.color = 'var(--green)'; }
+  }).catch(()=>{});
 </script>
 </body>
 </html>

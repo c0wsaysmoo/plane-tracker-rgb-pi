@@ -297,7 +297,8 @@ const C = {
   delayYellow: '#feef58',
   delayRed:    '#ef5251',
   arrow:       '#c0c0c0',
-  distNum:     '#26c6da',   // LIGHT_TEAL
+  legTag:      '#bcbdbc',   // LIGHT_GREY ("Leg 1/2" on multi-leg trips)
+  distNum:    '#26c6da',   // LIGHT_TEAL
   distUnit:    '#27a69b',
   altColor:    '#ec417b',
   climb:       '#9ccc65',
@@ -306,12 +307,19 @@ const C = {
   alertYellow: '#feef58',
   alertRed:    '#ef5251',
   alertWhite:  '#ffffff',
+  alertPurple: '#aa46bc',   // LIGHT_PURPLE
+  alertMauve:  '#a06a7b',   // HAZARDOUS_MAUVE
   divider:     'rgba(255,179,0,0.12)',
 };
 
 const ALERT_COLOR_MAP = {
   orange: C.alertOrange, yellow: C.alertYellow,
   red: C.alertRed,       white:  C.alertWhite,
+  // AQI bands (IQAir/EPA)
+  light_orange:    C.alertOrange,
+  light_red:       C.alertRed,
+  light_purple:    C.alertPurple,
+  hazardous_mauve: C.alertMauve,
 };
 
 // ── State ───────────────────────────────────────────────────────────────────────
@@ -323,6 +331,7 @@ const state = {
   clockFormat: '12hr',
   distUnits: 'imperial',
   tempUnits: 'imperial',
+  tracked: null,       // live followed-flight dict, or null
 };
 
 // Preloaded icon images keyed by weather code
@@ -335,6 +344,9 @@ let scrollFlight = CW;
 let scrollPlane  = CW;
 let alertCycleTick = 0;
 let flightIndex = 0;
+// Scroll positions for followed-flight route/stats rows
+let scrollTrackedRoute = CW;
+let scrollTrackedStats = CW;
 
 // ── Canvas helpers ──────────────────────────────────────────────────────────────
 const px = n => n * SCALE;
@@ -614,8 +626,155 @@ function renderIdle(clkColor, clkStr, alert) {
   ctx.fillStyle = C.divider;
   ctx.fillRect(px(40), 0, 1, px(12));
 
-  // ── Forecast (bottom zone) ───────────────────────────────────────────────────
-  renderForecast();
+  // ── Bottom zone: followed flight if active, else forecast ────────────────────
+  if (trackedActive()) renderTracked();
+  else                 renderForecast();
+}
+
+// ── RENDER: followed flight (mirrors scenes/trackedroute|progress|stats.py) ─────
+function trackedActive() {
+  const t = state.tracked;
+  return !!(t && t.latitude != null && t.longitude != null);
+}
+
+function fmtSpeed(gs) {
+  if (!gs) return '';
+  if (state.distUnits === 'metric')   return `${Math.round(gs * 1.852)}km/h`;
+  if (state.distUnits === 'nautical') return `${Math.round(gs)}knts`;
+  return `${Math.round(gs * 1.15078)}mph`;
+}
+
+function renderTracked() {
+  const t = state.tracked;
+  if (!t) return;
+  const dUnit = state.distUnits === 'metric' ? 'km' : state.distUnits === 'nautical' ? 'nm' : 'mi';
+
+  // ── Route row (scrolling): logo + "Airline num  ORIG → DEST" (baseline y=19) ──
+  {
+    const airlineName = t.airline_name || '';
+    const number      = String(t.number || t.callsign || '');
+    const flightNum   = number.replace(/\D/g, '');
+    const label       = airlineName ? `${airlineName} ${flightNum}`.trim() : number;
+    const origin      = t.origin || '???';
+    const dest        = t.destination || '???';
+    const depDelay = (t.time_real_departure && t.time_scheduled_departure)
+      ? (t.time_real_departure - t.time_scheduled_departure) / 60 : null;
+    const arrDelay = (t.time_estimated_arrival && t.time_scheduled_arrival)
+      ? (t.time_estimated_arrival - t.time_scheduled_arrival) / 60 : null;
+
+    const logoKey = (t.owner_icao && t.owner_icao !== 'N/A') ? t.owner_icao : 'default';
+    const logoImg = logoCache[logoKey] || logoCache['default'];
+
+    const fnt     = px(6);
+    const logoSz  = px(8), gap = px(2), wrapGap = px(8);
+    const baseline = px(19), logoTop = px(12);
+
+    const segs = [];
+    for (const ch of label) segs.push([ch, /\d/.test(ch) ? C.flightNum : C.flightAlpha]);
+    segs.push([' ', C.arrow]);
+    for (const ch of origin) segs.push([ch, depDelayColor(depDelay)]);
+    segs.push([' → ', C.arrow]);
+    for (const ch of dest) segs.push([ch, arrDelayColor(arrDelay)]);
+    if (t.legs) for (const ch of `  Leg ${t.leg || 1}/${t.legs}`) segs.push([ch, C.legTag]);
+
+    ctx.font = `bold ${fnt}px "Courier New", monospace`;
+    const textW  = ctx.measureText(segs.map(s => s[0]).join('')).width;
+    const totalW = logoSz + gap + textW;
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, px(11), CW, px(9)); ctx.clip();
+    for (let pass = 0, baseX = scrollTrackedRoute; pass < 2; pass++, baseX += totalW + wrapGap) {
+      if (baseX > CW * 2) break;
+      if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(logoImg, baseX, logoTop, logoSz, logoSz);
+      }
+      let cx = baseX + logoSz + gap;
+      ctx.textBaseline = 'alphabetic';
+      for (const [ch, col] of segs) {
+        ctx.font = `bold ${fnt}px "Courier New", monospace`;
+        ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 2;
+        ctx.fillText(ch, cx, baseline);
+        cx += ctx.measureText(ch).width;
+      }
+    }
+    ctx.shadowBlur = 0; ctx.restore();
+
+    scrollTrackedRoute -= 6;
+    if (scrollTrackedRoute < -(totalW + wrapGap)) scrollTrackedRoute = CW;
+  }
+
+  // ── Progress bar (static): flown/remaining dashes + plane marker (row y=22) ──
+  {
+    let progress = 0;
+    if (t.on_ground) progress = 1;
+    else if (t.dist_remaining != null && t.total_distance > 0)
+      progress = Math.min(1, Math.max(0, (t.total_distance - t.dist_remaining) / t.total_distance));
+
+    const midMy   = 22;
+    const planeMx = Math.max(0, Math.min(COLS - 4, Math.round(progress * (COLS - 4))));
+
+    for (let mx = 0; mx < COLS; mx++) {
+      if (Math.floor(mx / 2) % 2 !== 0) continue;         // dashed: every other 2px block
+      if (mx < planeMx)            ctx.fillStyle = '#32cd32';   // flown  (limegreen)
+      else if (mx >= planeMx + 4)  ctx.fillStyle = '#ef5251';   // remaining (light red)
+      else continue;                                            // under the plane marker
+      ctx.fillRect(px(mx), px(midMy), SCALE, SCALE);
+    }
+    ctx.fillStyle = '#ffffff';
+    for (let mx = planeMx; mx < planeMx + 4; mx++) ctx.fillRect(px(mx), px(midMy), SCALE, SCALE);
+    ctx.fillRect(px(planeMx + 2), px(midMy - 1), SCALE, SCALE);
+    ctx.fillRect(px(planeMx + 2), px(midMy + 1), SCALE, SCALE);
+  }
+
+  // ── Stats row (scrolling): time · dist · nr landmark · type · alt · spd (y=31) ──
+  {
+    const parts = [];
+    const TIMEDIST = '#42a4f4', CITY = '#ffffff', STATS = '#ec417b';
+    if (t.time_remaining)     for (const ch of t.time_remaining) parts.push([ch, TIMEDIST]);
+    if (t.time_remaining)     parts.push([' ', STATS]);
+    if (t.dist_remaining != null) {
+      for (const ch of `${Math.round(t.dist_remaining)}${dUnit}`) parts.push([ch, TIMEDIST]);
+      parts.push([' ', STATS]);
+    }
+    if (t.nearest_landmark)   { for (const ch of `nr ${t.nearest_landmark}`) parts.push([ch, CITY]); parts.push([' ', STATS]); }
+    if (t.aircraft_type && t.aircraft_type !== 'N/A') { for (const ch of t.aircraft_type) parts.push([ch, STATS]); parts.push([' ', STATS]); }
+    const altStr = fmtAlt(t.altitude);
+    if (altStr) {
+      for (const ch of altStr) parts.push([ch, STATS]);
+      const vs = t.vertical_speed || 0;
+      if (vs > 64)       parts.push(['↑', C.climb]);
+      else if (vs < -64) parts.push(['↓', C.descend]);
+      if (t.heading != null) { parts.push([' ', STATS]); parts.push([headingArrow(t.heading), STATS]); }
+      parts.push([' ', STATS]);
+    }
+    const spdStr = fmtSpeed(t.ground_speed);
+    for (const ch of spdStr) parts.push([ch, STATS]);
+
+    if (parts.length) {
+      const fnt = px(6), wrapGap = px(8);
+      ctx.font = `bold ${fnt}px "Courier New", monospace`;
+      const fullW = ctx.measureText(parts.map(p => p[0]).join('')).width;
+
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, px(25), CW, CH - px(25)); ctx.clip();
+      for (let pass = 0, baseX = scrollTrackedStats; pass < 2; pass++, baseX += fullW + wrapGap) {
+        if (baseX > CW * 2) break;
+        let cx = baseX;
+        ctx.textBaseline = 'alphabetic';
+        for (const [ch, col] of parts) {
+          ctx.font = `bold ${fnt}px "Courier New", monospace`;
+          ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 2;
+          ctx.fillText(ch, cx, px(31));
+          cx += ctx.measureText(ch).width;
+        }
+      }
+      ctx.shadowBlur = 0; ctx.restore();
+
+      scrollTrackedStats -= 6;
+      if (scrollTrackedStats < -(fullW + wrapGap)) scrollTrackedStats = CW;
+    }
+  }
 }
 
 // ── RENDER: flight overhead ─────────────────────────────────────────────────────
@@ -924,11 +1083,12 @@ function buildHourlySlots(intervals, dailyRaw){
 
 // ── Data fetch ──────────────────────────────────────────────────────────────────
 async function fetchData() {
-  const [clock, overhead, weather, config] = await Promise.allSettled([
+  const [clock, overhead, weather, config, tracked] = await Promise.allSettled([
     fetch('/clock/json').then(r => r.json()),
     fetch('/overhead/json').then(r => r.json()),
     fetch('/weather/json').then(r => r.json()),
     fetch('/api/config').then(r => r.json()),
+    fetch('/tracked/json/live').then(r => r.json()),
   ]);
 
   if (clock.status === 'fulfilled') {
@@ -944,6 +1104,16 @@ async function fetchData() {
     const next = state.flights[0]?.callsign ?? null;
     if (prev !== next) { scrollFlight = CW; scrollPlane = CW; flightIndex = 0; }
     state.flights.forEach(f => preloadLogo(f.owner_icao));
+  }
+
+  if (tracked.status === 'fulfilled') {
+    const t = tracked.value;
+    const live = (t && t.callsign && t.latitude != null && t.longitude != null) ? t : null;
+    const prev = state.tracked?.callsign ?? null;
+    const next = live?.callsign ?? null;
+    if (prev !== next) { scrollTrackedRoute = CW; scrollTrackedStats = CW; }
+    state.tracked = live;
+    if (live) preloadLogo(live.owner_icao);
   }
 
   // Forecast mode comes from config — read it before parsing weather
@@ -1016,6 +1186,10 @@ function updateInfoBar() {
   if (f) {
     const route = (f.origin && f.destination) ? ` ${f.origin}→${f.destination}` : '';
     el.innerHTML = `MODE: <span>FLIGHT OVERHEAD</span> — <span>${f.callsign || ''}${route}</span>`;
+  } else if (trackedActive()) {
+    const tr = state.tracked;
+    const route = (tr.origin && tr.destination) ? ` ${tr.origin}→${tr.destination}` : '';
+    el.innerHTML = `MODE: <span>FOLLOWING FLIGHT</span> — <span>${tr.callsign || ''}${route}</span>`;
   } else if (state.alerts.length) {
     el.innerHTML = `MODE: <span>CLOCK + ALERT</span> — ${state.alerts.length} ACTIVE ALERT${state.alerts.length > 1 ? 'S' : ''}`;
   } else {

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Unknown Lookups — Flight Tracker</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap');
+  :root { --bg:#0d0d0b;--amber:#ffb300;--amber-dim:#7a5500;--green:#69f0ae;--red:#ff3d00;--orange:#ff9800; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--amber);font-family:'Share Tech Mono',monospace;min-height:100vh}
+  .board-header{background:var(--amber);color:var(--bg);padding:10px 20px;display:flex;align-items:center;gap:12px}
+  .board-title{font-family:'VT323',monospace;font-size:32px;letter-spacing:4px;text-transform:uppercase}
+  .back{font-family:'VT323',monospace;font-size:20px;letter-spacing:2px;background:var(--bg);color:var(--amber);padding:2px 12px;text-decoration:none;margin-left:auto}
+  .content{padding:20px;max-width:900px}
+  h2{font-family:'VT323',monospace;font-size:24px;letter-spacing:3px;text-transform:uppercase;color:var(--amber);margin:24px 0 10px;border-bottom:1px solid var(--amber-dim);padding-bottom:4px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:8px}
+  th{text-align:left;color:var(--amber-dim);font-size:10px;letter-spacing:2px;text-transform:uppercase;padding:4px 8px;border-bottom:1px solid var(--amber-dim)}
+  td{padding:6px 8px;border-bottom:1px solid rgba(255,179,0,0.08)}
+  tr:hover td{background:rgba(255,179,0,0.04)}
+  .count{color:var(--amber-dim)}
+  .dismiss{font-family:'VT323',monospace;font-size:16px;background:transparent;border:1px solid var(--amber-dim);color:var(--amber-dim);padding:1px 8px;cursor:pointer;letter-spacing:1px}
+  .dismiss:hover{border-color:var(--red);color:var(--red)}
+  .empty{color:var(--amber-dim);font-family:'VT323',monospace;font-size:20px;letter-spacing:3px;margin:20px 0}
+  .hint{color:var(--amber-dim);font-size:11px;letter-spacing:1px;margin-bottom:16px}
+</style>
+</head>
+<body>
+<div class="board-header">
+  <span style="font-size:26px">✈</span>
+  <div class="board-title">Unknown Lookups</div>
+  <a class="back" href="/">← BOARD</a>
+</div>
+<div class="content">
+  <p class="hint">Only airline callsigns are tracked — GA registrations (N-numbers) are excluded. Dismiss an entry once you've added it to airlines.py or airports_custom.json.</p>
+  <div id="airlines-section"></div>
+  <div id="airports-section"></div>
+  <div id="aircraft-section"></div>
+</div>
+<script>
+async function load() {
+  const res = await fetch('/api/unknowns');
+  const data = await res.json();
+  renderSection('airlines-section', 'Unknown Airlines', data.airlines, 'airlines',
+    ['Code', 'Example Callsign', 'First Seen', 'Last Seen', 'Count', '']);
+  renderSection('airports-section', 'Unknown Airports', data.airports, 'airports',
+    ['Code', 'Example Callsign', 'First Seen', 'Last Seen', 'Count', '']);
+  renderSection('aircraft-section', 'Unknown Aircraft Types', data.aircraft, 'aircraft',
+    ['Code', 'Example Callsign', 'First Seen', 'Last Seen', 'Count', '']);
+}
+
+function renderSection(id, title, entries, category, headers) {
+  const el = document.getElementById(id);
+  const items = Object.values(entries || {}).sort((a,b) => b.count - a.count);
+  if (!items.length) {
+    el.innerHTML = `<h2>${title}</h2><div class="empty">NONE — all good</div>`;
+    return;
+  }
+  const rows = items.map(e => `
+    <tr>
+      <td><strong>${e.code}</strong></td>
+      <td>${e.example_callsign || '—'}</td>
+      <td>${e.first_seen || '—'}</td>
+      <td>${e.last_seen || '—'}</td>
+      <td class="count">${e.count}</td>
+      <td><button class="dismiss" onclick="dismiss('${category}','${e.code}')">Dismiss</button></td>
+    </tr>`).join('');
+  el.innerHTML = `<h2>${title}</h2><table>
+    <tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr>
+    ${rows}
+  </table>`;
+}
+
+async function dismiss(category, code) {
+  await fetch('/api/unknowns/dismiss', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({category, code})
+  });
+  load();
+}
+
+load();
+</script>
+</body>
+</html>

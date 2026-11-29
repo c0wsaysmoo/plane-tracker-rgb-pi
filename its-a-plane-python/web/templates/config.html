@@ -9,7 +9,7 @@
   :root {
     --bg: #0d0d0b; --amber: #ffb300; --amber-dim: #7a5500;
     --amber-glow: rgba(255,179,0,0.06); --amber-bright: #ffd54f;
-    --green: #69f0ae; --red: #ff3d00; --row-border: rgba(255,179,0,0.08);
+    --green: #69f0ae; --yellow: #ffd740; --red: #ff3d00; --row-border: rgba(255,179,0,0.08);
     --board: rgba(255,179,0,0.02);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -518,6 +518,11 @@ function renderForm() {
             <input id="tomorrow_api_key" value="${_sec.tomorrow_api_key||''}">
           </div>
           <div class="field">
+            <label>AirNow API Key (AQI, optional)</label>
+            <input id="airnow_api_key" value="${_sec.airnow_api_key||''}">
+            <div class="hint">EPA station AQI for the air-quality alert — leave blank to use the free Open-Meteo estimate</div>
+          </div>
+          <div class="field">
             <label>FR24 API Key (Official/Paid)</label>
             <input id="flightradar24_key" value="${_sec.flightradar24_key||''}">
           </div>
@@ -755,6 +760,7 @@ function collectConfig() {
     },
     secrets: {
       tomorrow_api_key:          gv('tomorrow_api_key'),
+      airnow_api_key:            gv('airnow_api_key'),
       opensky_client_id:         gv('opensky_client_id'),
       opensky_client_secret:     gv('opensky_client_secret'),
       airlabs_api_keys:          getKeys('airlabs'),
@@ -1023,6 +1029,21 @@ async function loadSystemStatus() {
     const tempF = tempC != null ? (tempC * 9/5 + 32).toFixed(1) : null;
     const tempStr = tempC != null ? `${tempC}°C / ${tempF}°F` : '—';
     const tempWarn = tempC != null && tempC >= 70;
+    // Green < 60°C, yellow 60–70°C, red ≥ 70°C (Pi begins throttling at 80°C)
+    const tempColor = tempC == null ? 'var(--amber-bright)'
+      : tempC >= 70 ? 'var(--red)'
+      : tempC >= 60 ? 'var(--yellow)'
+      : 'var(--green)';
+
+    // Load avg relative to core count: green < 70%, yellow 70–100%, red ≥ 100%
+    const cores = sys.cpu_count || 1;
+    function loadColor(v) {
+      if (v == null) return 'var(--amber-bright)';
+      const r = v / cores;
+      return r >= 1.0 ? 'var(--red)' : r >= 0.7 ? 'var(--yellow)' : 'var(--green)';
+    }
+    const loadVals = [sys.load_1, sys.load_5, sys.load_15].filter(v => v != null);
+    const loadBorder = loadVals.length ? loadColor(Math.max(...loadVals)) : 'var(--amber)';
 
     const al     = usage.AirLabs        ?? 0;
     const fa     = usage.FlightAware     ?? 0;
@@ -1044,9 +1065,21 @@ async function loadSystemStatus() {
           <div style="font-family:'VT323',monospace;font-size:24px;color:var(--amber-bright)">${fmt_dur(sys.service_uptime_secs)}</div>
         </div>
 
-        <div style="border:1px solid var(--amber-dim);border-top:2px solid ${tempWarn?'var(--red)':'var(--amber)'};padding:10px 12px">
+        <div style="border:1px solid var(--amber-dim);border-top:2px solid ${loadBorder};padding:10px 12px">
+          <div style="font-size:10px;letter-spacing:2px;color:var(--amber-dim);margin-bottom:4px">CPU LOAD AVG</div>
+          <div style="font-family:'VT323',monospace;font-size:20px">
+            <span style="color:${loadColor(sys.load_1)}">${sys.load_1 != null ? sys.load_1.toFixed(2) : '—'}</span>
+            <span style="font-size:11px;color:var(--amber-dim)">1m</span>
+            &nbsp;<span style="color:${loadColor(sys.load_5)}">${sys.load_5 != null ? sys.load_5.toFixed(2) : '—'}</span>
+            <span style="font-size:11px;color:var(--amber-dim)">5m</span>
+            &nbsp;<span style="color:${loadColor(sys.load_15)}">${sys.load_15 != null ? sys.load_15.toFixed(2) : '—'}</span>
+            <span style="font-size:11px;color:var(--amber-dim)">15m</span>
+          </div>
+        </div>
+
+        <div style="border:1px solid var(--amber-dim);border-top:2px solid ${tempC != null ? tempColor : 'var(--amber)'};padding:10px 12px">
           <div style="font-size:10px;letter-spacing:2px;color:var(--amber-dim);margin-bottom:4px">CPU TEMP</div>
-          <div style="font-family:'VT323',monospace;font-size:24px;color:${tempWarn?'var(--red)':'var(--amber-bright)'}">${tempStr}${tempWarn?' ⚠':''}</div>
+          <div style="font-family:'VT323',monospace;font-size:24px;color:${tempColor}">${tempStr}${tempWarn?' ⚠':''}</div>
         </div>
 
         <div style="border:1px solid var(--amber-dim);border-top:2px solid ${al>=900?'var(--red)':'var(--amber)'};padding:10px 12px">
@@ -1062,14 +1095,6 @@ async function loadSystemStatus() {
         <div style="border:1px solid var(--amber-dim);border-top:2px solid var(--amber);padding:10px 12px">
           <div style="font-size:10px;letter-spacing:2px;color:var(--amber-dim);margin-bottom:4px">FR24 ${fr_mon}</div>
           <div style="font-family:'VT323',monospace;font-size:24px;color:var(--amber-bright)">${fr}<span style="font-size:13px;color:var(--amber-dim)"> credits</span></div>
-        </div>
-
-        <div style="border:1px solid var(--amber-dim);border-top:2px solid var(--amber);padding:10px 12px">
-          <div style="font-size:10px;letter-spacing:2px;color:var(--amber-dim);margin-bottom:4px">LOAD AVG</div>
-          <div style="font-family:'VT323',monospace;font-size:24px;color:var(--amber-bright)">
-            ${sys.load_avg ? sys.load_avg.map(v=>v.toFixed(2)).join(' / ') : '—'}
-          </div>
-          <div style="font-size:10px;color:var(--amber-dim);margin-top:2px">1 min / 5 min / 15 min</div>
         </div>
 
       </div>

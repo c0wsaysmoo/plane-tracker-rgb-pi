@@ -335,10 +335,10 @@
 
 <div class="board-body">
 
-  <div class="section-label">▸ Data &amp; Maps</div>
+  <div class="section-label">▸ Flight Tracker</div>
 
   <a class="board-row" href="/display">
-    <div class="row-cell time" id="t-disp">--:--</div>
+    <div class="row-cell time" id="t0">--:--</div>
     <div class="row-cell">MATRIX DISPLAY MIRROR</div>
     <div class="row-cell flight">DISP</div>
     <div class="row-cell gate">--</div>
@@ -346,7 +346,7 @@
   </a>
 
   <a class="board-row" href="/stats">
-    <div class="row-cell time" id="t0">--:--</div>
+    <div class="row-cell time" id="t1">--:--</div>
     <div class="row-cell">FLIGHT STATISTICS</div>
     <div class="row-cell flight">STATS</div>
     <div class="row-cell gate">--</div>
@@ -354,7 +354,7 @@
   </a>
 
   <a class="board-row" href="/closest">
-    <div class="row-cell time" id="t1">--:--</div>
+    <div class="row-cell time" id="t2">--:--</div>
     <div class="row-cell">CLOSEST FLIGHT MAP</div>
     <div class="row-cell flight">MAP01</div>
     <div class="row-cell gate">--</div>
@@ -362,19 +362,11 @@
   </a>
 
   <a class="board-row" href="/farthest">
-    <div class="row-cell time" id="t2">--:--</div>
+    <div class="row-cell time" id="t3">--:--</div>
     <div class="row-cell">FARTHEST FLIGHTS MAP</div>
     <div class="row-cell flight">MAP02</div>
     <div class="row-cell gate">--</div>
     <div class="row-cell"><span class="status-open">OPEN</span></div>
-  </a>
-
-  <a class="board-row" href="/logs-hub">
-    <div class="row-cell time" id="t3">--:--</div>
-    <div class="row-cell">LOGS</div>
-    <div class="row-cell flight">LOGS</div>
-    <div class="row-cell gate">--</div>
-    <div class="row-cell"><span class="status-data">DATA</span></div>
   </a>
 
   <a class="board-row" href="/config">
@@ -383,6 +375,14 @@
     <div class="row-cell flight">CFG</div>
     <div class="row-cell gate">--</div>
     <div class="row-cell"><span class="status-open">OPEN</span></div>
+  </a>
+
+  <a class="board-row" href="/logs-hub">
+    <div class="row-cell time" id="t5">--:--</div>
+    <div class="row-cell">LOGS</div>
+    <div class="row-cell flight">LOGS</div>
+    <div class="row-cell gate">--</div>
+    <div class="row-cell"><span class="status-data" id="unknowns-badge">DATA</span></div>
   </a>
 
   <div class="board-divider"></div>
@@ -396,7 +396,8 @@
       <div class="track-status" id="current-tracked">Loading...</div>
       <div class="input-row">
         <input type="text" id="callsign-input" placeholder="e.g. UAL1134" maxlength="10" />
-        <button id="btn-track" onclick="lookupAndTrack()">Track</button>
+        <button id="btn-track" onclick="lookupAndTrack('replace')">Track</button>
+        <button id="btn-add-leg" onclick="lookupAndTrack('append')" title="Add as the next leg of a multi-leg trip">+ Leg</button>
         <button class="clear" onclick="clearTracked()">Clear</button>
       </div>
       <div id="track-status" class="status"></div>
@@ -406,6 +407,7 @@
       </div>
       <div id="flight-picker" style="display:none;flex-direction:column;gap:6px;margin-top:8px"></div>
       <div class="note">Use 3-letter ICAO callsign (e.g. <span>UAL</span>1134, <span>AAL</span>2709, <span>DAL</span>8008) — not the 2-letter code. Regional flights may not be supported.</div>
+      <div class="note">Connecting trip? <span>Track</span> the first flight, then <span>+ Leg</span> each connection — the display moves to the next leg when each one lands.</div>
     </div>
 
     <!-- Empty right cell -->
@@ -444,10 +446,9 @@
     document.getElementById('clock').textContent = timeStr;
     document.getElementById('date-display').textContent = `${now.getMonth()+1}/${now.getDate()}/${now.getFullYear()}`;
     const base = now.getHours() * 60 + now.getMinutes();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       const m = base + i * 5;
-      const el = document.getElementById('t'+i);
-      if (el) el.textContent = `${pad(Math.floor(m/60)%24)}:${pad(m%60)}`;
+      document.getElementById('t'+i).textContent = `${pad(Math.floor(m/60)%24)}:${pad(m%60)}`;
     }
   }
   updateClock();
@@ -479,14 +480,41 @@
 
   let pendingCallsign = "";
   let pendingCachedRoute = null;
+  let pendingMode = "replace";
+
+  function fmtDep(ts) {
+    return ts ? new Date(ts * 1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : "";
+  }
+
+  function legLine(leg) {
+    const r = leg.cached_route || {};
+    const route = r.origin && r.destination ? `${r.origin}→${r.destination}` : "";
+    const dep = fmtDep(leg.scheduled_departure);
+    return [`<span>${leg.callsign}</span>`, route, dep ? `DEP ${dep}` : ""].filter(Boolean).join("  ·  ");
+  }
 
   async function loadCurrent() {
+    const el = document.getElementById("current-tracked");
     try {
-      const res  = await fetch("/tracked/json");
-      const data = await res.json();
-      const el   = document.getElementById("current-tracked");
-      el.innerHTML = data.callsign ? `TRACKING: <span>${data.callsign}</span>` : `NOT CURRENTLY TRACKING ANY FLIGHT`;
-    } catch { document.getElementById("current-tracked").textContent = "ERROR"; }
+      const res   = await fetch("/tracked/json");
+      const data  = await res.json();
+      const queue = data.queue || [];
+      if (!data.callsign) { el.innerHTML = `NOT CURRENTLY TRACKING ANY FLIGHT`; return; }
+      if (!queue.length)  { el.innerHTML = `TRACKING: ${legLine(data)}`; return; }
+      const first = data.leg || 1;
+      const total = first + queue.length;
+      const rows  = [data, ...queue].map((leg, i) =>
+        `<div style="display:flex;align-items:center;gap:8px;margin:2px 0">
+           <span style="flex:1">${i === 0 ? "▸" : "&nbsp;&nbsp;"} LEG ${first + i}/${total}: ${legLine(leg)}</span>
+           <button class="clear" style="padding:0 8px" title="Remove this leg" onclick="removeLeg(${i})">✕</button>
+         </div>`);
+      el.innerHTML = rows.join("");
+    } catch { el.textContent = "ERROR"; }
+  }
+
+  async function removeLeg(index) {
+    await fetch("/tracked/remove",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({index})});
+    loadCurrent();
   }
 
   function setStatus(id, msg, type) {
@@ -506,7 +534,7 @@
       const dep = f.scheduled_departure
         ? new Date(f.scheduled_departure * 1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})
         : "";
-      const parts = [f.airline || f.callsign, f.origin && f.destination ? `${f.origin}→${f.destination}` : "",
+      const parts = [f.callsign || "", f.airline || "", f.origin && f.destination ? `${f.origin}→${f.destination}` : "",
         f.aircraft || "", f.registration || "", dep ? `DEP ${dep}` : "",
         `<span style="color:${f.is_live?'var(--green)':'var(--amber-dim)'}">${f.status}</span>`].filter(Boolean);
       const btn = document.createElement("button");
@@ -525,21 +553,27 @@
 
   async function selectFlight(f) {
     hidePicker();
-    await saveCallsign(f.callsign, f.cached_route || null, f.flight_id || "", f.scheduled_departure || null, !!f.is_live);
-    const dep = f.scheduled_departure
-      ? new Date(f.scheduled_departure * 1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})
-      : null;
+    await saveFlight(f);
+  }
+
+  // Save a looked-up flight (as the only flight, or as the next leg) and report it
+  async function saveFlight(f) {
+    const msg = await saveCallsign(f.callsign, f.cached_route || null, f.flight_id || "", f.scheduled_departure || null, pendingMode);
+    const dep = fmtDep(f.scheduled_departure) || null;
     const route = f.origin && f.destination ? `${f.origin}→${f.destination}` : "";
-    const parts = [`✓ SAVED: ${f.callsign}`, f.airline || "", route, f.aircraft || "",
+    const saved = pendingMode === "append" && msg ? `✓ ${msg.toUpperCase()}` : `✓ SAVED: ${f.callsign}`;
+    const parts = [saved, f.airline || "", route, f.aircraft || "",
       dep ? `DEP ${dep}` : "", f.status === "Airborne" ? "AIRBORNE NOW" : (dep ? "WILL TRACK FROM DEPARTURE" : "")].filter(Boolean);
     setStatus("track-status", parts.join("  ·  "), "found");
     document.getElementById("callsign-input").value = "";
   }
 
-  async function lookupAndTrack() {
+  async function lookupAndTrack(mode = "replace") {
     const val = document.getElementById("callsign-input").value.trim().toUpperCase();
     if (!val) return;
-    const btn = document.getElementById("btn-track");
+    pendingMode = mode;
+    const btn = document.getElementById(mode === "append" ? "btn-add-leg" : "btn-track");
+    const label = btn.textContent;
     btn.disabled = true; btn.textContent = "...";
     showConfirm(false); hidePicker();
     setStatus("track-status", `SEARCHING ${val}...`, "searching");
@@ -550,16 +584,7 @@
         setStatus("track-status", data.summary, "not-found");
         showPicker(data.flights);
       } else if (data.found) {
-        const f = data.flight;
-        await saveCallsign(f.callsign, f.cached_route || null, f.flight_id || "", f.scheduled_departure || null, !!f.is_live);
-        const dep = f.scheduled_departure
-          ? new Date(f.scheduled_departure * 1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})
-          : null;
-        const route = f.origin && f.destination ? `${f.origin}→${f.destination}` : "";
-        const parts = [`✓ SAVED: ${f.callsign}`, f.airline || "", route, f.aircraft || "",
-          dep ? `DEP ${dep}` : "", f.status === "Airborne" ? "AIRBORNE NOW" : (dep ? "WILL TRACK FROM DEPARTURE" : "")].filter(Boolean);
-        setStatus("track-status", parts.join("  ·  "), "found");
-        document.getElementById("callsign-input").value = "";
+        await saveFlight(data.flight);
         showConfirm(false);
       } else {
         pendingCallsign = val; pendingCachedRoute = null;
@@ -567,27 +592,28 @@
         showConfirm(true);
       }
     } catch(e) { setStatus("track-status", "LOOKUP FAILED: " + e.message, "error"); showConfirm(false); }
-    btn.disabled = false; btn.textContent = "Track";
+    btn.disabled = false; btn.textContent = label;
   }
 
   async function saveAnyway() {
     if (!pendingCallsign) return;
-    await saveCallsign(pendingCallsign, null, "", null);
-    setStatus("track-status", `SAVED: ${pendingCallsign} — WILL TRACK WHEN LIVE`, "saved");
+    const msg = await saveCallsign(pendingCallsign, null, "", null, pendingMode);
+    const saved = pendingMode === "append" && msg ? msg.toUpperCase() : `SAVED: ${pendingCallsign}`;
+    setStatus("track-status", `${saved} — WILL TRACK WHEN LIVE`, "saved");
     document.getElementById("callsign-input").value = "";
     showConfirm(false); hidePicker(); pendingCallsign = ""; pendingCachedRoute = null;
   }
 
   function cancelSave() { showConfirm(false); hidePicker(); setStatus("track-status","",""); pendingCallsign=""; pendingCachedRoute=null; }
 
-  async function saveCallsign(callsign, cached_route=null, flight_id="", scheduled_departure=null, is_live=false) {
-    const body = {callsign};
+  async function saveCallsign(callsign, cached_route=null, flight_id="", scheduled_departure=null, mode="replace") {
+    const body = {callsign, mode};
     if (cached_route)        body.cached_route        = cached_route;
     if (flight_id)           body.flight_id           = flight_id;
     if (scheduled_departure) body.scheduled_departure = scheduled_departure;
-    if (is_live)             body.is_live             = true;
-    await fetch("/tracked/set",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const res = await fetch("/tracked/set",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     loadCurrent();
+    try { return (await res.json()).message; } catch { return ""; }
   }
 
   async function clearTracked() {
@@ -596,6 +622,12 @@
     setStatus("track-status","TRACKING CLEARED","saved");
     showConfirm(false); hidePicker(); pendingCallsign = ""; pendingCachedRoute = null;
   }
+
+  fetch('/api/unknowns').then(r=>r.json()).then(d=>{
+    const count = Object.keys(d.airlines||{}).length + Object.keys(d.airports||{}).length + Object.keys(d.aircraft||{}).length;
+    const badge = document.getElementById('unknowns-badge');
+    if (count > 0) { badge.textContent = `${count} PENDING`; badge.style.color = 'var(--orange)'; }
+  }).catch(()=>{});
 
   document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("callsign-input").addEventListener("keydown", e => { if(e.key==="Enter") lookupAndTrack(); });
