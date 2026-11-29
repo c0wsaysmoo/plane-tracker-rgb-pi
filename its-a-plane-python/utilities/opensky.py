@@ -1,18 +1,21 @@
 """
-opensky.py — Zone position data from OpenSky Network.
+opensky.py — Zone position data, primary via a configurable ADS-B source with OpenSky fallback.
 Responsibilities:
-- OAuth token management (auto-refresh)
-- Bounding box zone search returning StateVector list
-- Global callsign search for tracked flight (free)
-- Flight trail fetch by icao24 hex (for farthest flights)
+- Zone search via the configured primary source (see _SOURCES) with OpenSky bounding box as fallback
+- Global callsign search for tracked flight via the primary source
+- Flight trail fetch by icao24 hex via OpenSky (OAuth, for farthest flights only)
+- OAuth token management (auto-refresh, used only for flight trail)
 - Unit conversions (m/s → knots, metres → feet)
 - Filters out ground traffic and below MIN_ALTITUDE
 """
 
+import logging
 import math
 from time import time
 
 import requests
+
+logger = logging.getLogger(__name__)
 from requests.exceptions import ConnectionError
 from urllib3.exceptions import NewConnectionError, MaxRetryError
 
@@ -37,6 +40,35 @@ except (ImportError, ModuleNotFoundError, NameError):
     LOCATION_DEFAULT = [41.882724, -87.623350]
 
 MAX_ALTITUDE = 100000
+
+# Primary aircraft-data source. Every option below serves the ADSBExchange v2 `ac`
+# schema (free, no auth) but they differ in BOTH host and URL path — switch providers
+# by changing PRIMARY_SOURCE, nothing else.
+# NOTE: airplanes.live was retired as a source — it now returns HTTP 403 with a
+# "contact us for access" message (approval-only).
+_SOURCES = {
+    "adsb.lol": {
+        "zone":     "https://api.adsb.lol/v2/point/{lat}/{lon}/{radius}",
+        "callsign": "https://api.adsb.lol/v2/callsign/{callsign}",
+    },
+    "adsb.fi": {
+        # Location query is v3 (max 250 NM); callsign is v2. Public, no auth; 1 req/s.
+        "zone":     "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{radius}",
+        "callsign": "https://opendata.adsb.fi/api/v2/callsign/{callsign}",
+    },
+}
+PRIMARY_SOURCE = "adsb.fi"         # ← change to "adsb.lol" to switch providers
+PRIMARY_NAME   = PRIMARY_SOURCE
+_ZONE_URL      = _SOURCES[PRIMARY_SOURCE]["zone"]
+_CALLSIGN_URL  = _SOURCES[PRIMARY_SOURCE]["callsign"]
+# Community ADS-B APIs ask clients to identify themselves with a descriptive User-Agent.
+HTTP_HEADERS = {"User-Agent": "its-a-plane/1.0 (Raspberry Pi flight tracker)"}
+
+# Primary-source backoff — after this many consecutive failures, stop hitting it
+# and serve from OpenSky for the backoff window, then probe the primary again.
+# Prevents a rate-limit block from being prolonged by constant retries.
+_PRIMARY_FAIL_THRESHOLD = 3
+_PRIMARY_BACKOFF_SECS   = 900   # 15 minutes
 
 TOKEN_URL = (
     "https://auth.opensky-network.org/auth/realms/opensky-network"
@@ -78,14 +110,22 @@ def _parse_state(s):
 
 
 class OpenSkyClient:
-    """Thin OpenSky REST client with automatic OAuth token refresh."""
+    """
+    Flight data client.
+    - Zone states and callsign search: primary source (see _SOURCES), OpenSky (fallback)
+    - Flight trail: OpenSky only (OAuth required)
+    """
 
     def __init__(self):
         self._token        = None
         self._token_expiry = 0
+        self.last_source   = PRIMARY_NAME
+        # Primary-source backoff state (shared by zone + callsign search)
+        self._primary_fail_count    = 0
+        self._primary_backoff_until = 0.0
 
     # ------------------------------------------------------------------
-    # Token management
+    # OpenSky token management (used only for flight trail)
     # ------------------------------------------------------------------
 
     def _refresh_token(self):
@@ -106,21 +146,15 @@ class OpenSkyClient:
             self._token        = data["access_token"]
             self._token_expiry = time() + data.get("expires_in", 1800) - 60
         except Exception as e:
-            print(f"OpenSky token refresh failed: {e}")
+            logger.error(f"OpenSky token refresh failed: {e}")
             self._token = None
 
     def _ensure_token(self):
         if OPENSKY_CLIENT_ID and (not self._token or time() >= self._token_expiry):
             self._refresh_token()
 
-    def _auth_headers(self):
-        self._ensure_token()
-        if self._token:
-            return {"Authorization": f"Bearer {self._token}"}
-        return {}
-
     # ------------------------------------------------------------------
-    # Zone search
+    # Zone search — primary source, OpenSky fallback
     # ------------------------------------------------------------------
 
     def get_zone_states(self):
@@ -129,80 +163,48 @@ class OpenSkyClient:
         lon_min = ZONE_DEFAULT["tl_x"]
         lon_max = ZONE_DEFAULT["br_x"]
 
-        # 1. Try adsb.lol first — more reliable uptime
-        results = self._fetch_adsblo_zone(lat_min, lat_max, lon_min, lon_max)
-
-        # 2. FALLBACK: Only fall back to OpenSky on failure (None), not empty zone ([])
-        if results is None:
-            print("[adsb.lol] Request failed — falling back to OpenSky...")
+        # During a backoff window, skip the primary source entirely and serve OpenSky
+        # so a rate-limit block isn't prolonged by constant retries.
+        if time() < self._primary_backoff_until:
             results = self._fetch_opensky_zone(lat_min, lat_max, lon_min, lon_max)
+            self.last_source = "OpenSky"
+            return results or []
 
+        # 1. Try the primary source first
+        results = self._fetch_primary_zone(lat_min, lat_max, lon_min, lon_max)
+
+        # 2. Fall back to OpenSky only if the primary had an actual failure (None)
+        # An empty list [] means the sky is genuinely empty — no fallback needed
+        if results is None:
+            self._primary_fail_count += 1
+            if self._primary_fail_count >= _PRIMARY_FAIL_THRESHOLD:
+                self._primary_backoff_until = time() + _PRIMARY_BACKOFF_SECS
+                self._primary_fail_count = 0
+                logger.warning(
+                    f"[{PRIMARY_NAME}] {_PRIMARY_FAIL_THRESHOLD} consecutive failures — "
+                    f"backing off for {_PRIMARY_BACKOFF_SECS // 60}m, using OpenSky"
+                )
+            else:
+                logger.warning(f"[{PRIMARY_NAME}] Request failed — falling back to OpenSky")
+            results = self._fetch_opensky_zone(lat_min, lat_max, lon_min, lon_max)
+            self.last_source = "OpenSky"
+        else:
+            self._primary_fail_count = 0
+            self.last_source = PRIMARY_NAME
         return results or []
 
-    def _fetch_opensky_zone(self, lat_min, lat_max, lon_min, lon_max):
+    def _fetch_primary_zone(self, lat_min, lat_max, lon_min, lon_max):
         """
-        Fetch zone states from OpenSky.
-        Returns None if the request fails or data is stale (>2 minutes old).
-        Returns [] if request succeeded but zone is genuinely empty.
-        """
-        import time as _time
-        params = {
-            "lamin": lat_min,
-            "lamax": lat_max,
-            "lomin": lon_min,
-            "lomax": lon_max,
-        }
-        try:
-            resp = requests.get(
-                f"{BASE_URL}/api/states/all",
-                headers=self._auth_headers(),
-                params=params,
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception as e:
-            print(f"OpenSky zone fetch failed: {e}")
-            return None
-
-        raw_states = data.get("states") or []
-
-        # Staleness check — if any state is >2 minutes old, treat as failed
-        now = _time.time()
-        for s in raw_states:
-            if len(s) > 4 and s[4] is not None:
-                age = now - s[4]  # s[4] is last_contact
-                if age > 120:
-                    print(f"[OpenSky] Stale data detected ({int(age)}s old) — falling back")
-                    return None
-                break  # only need to check first state
-
-        results = []
-        for s in raw_states:
-            state = _parse_state(s)
-            if not state:
-                continue
-            if not state["callsign"]:
-                continue
-            alt_ft = state["altitude"]
-            if alt_ft < MIN_ALTITUDE or alt_ft > MAX_ALTITUDE:
-                continue
-            results.append(state)
-
-        return results
-
-    def _fetch_adsblo_zone(self, lat_min, lat_max, lon_min, lon_max):
-        """
-        Fetch zone states from adsb.lol using a circle that fits inside the bounding box.
+        Fetch zone states from the primary source using a circle that
+        covers the bounding box.
+        Returns None on request failure, [] if the zone is genuinely empty.
         Results are filtered back to the exact bounding box after fetching.
         """
         import math as _math
 
-        # Centre of zone
         lat_c = (lat_min + lat_max) / 2
         lon_c = (lon_min + lon_max) / 2
 
-        # Half-width and half-height in nautical miles
         def _nm(la1, lo1, la2, lo2):
             la1, lo1, la2, lo2 = map(_math.radians, (la1, lo1, la2, lo2))
             a = (_math.sin((la2-la1)/2)**2
@@ -211,20 +213,20 @@ class OpenSkyClient:
 
         half_w = _nm(lat_c, lon_min, lat_c, lon_max) / 2
         half_h = _nm(lat_min, lon_c, lat_max, lon_c) / 2
-        # Use half-diagonal so the circle covers the full bounding box including corners
         radius_nm = max(1, int(_math.ceil(_math.sqrt(half_w**2 + half_h**2))))
 
         try:
             resp = requests.get(
-                f"https://api.adsb.lol/v2/lat/{lat_c}/lon/{lon_c}/dist/{radius_nm}",
+                _ZONE_URL.format(lat=lat_c, lon=lon_c, radius=radius_nm),
+                headers=HTTP_HEADERS,
                 timeout=10,
             )
             if resp.status_code != 200:
-                print(f"[adsb.lol] Zone fetch failed: HTTP {resp.status_code}")
+                logger.error(f"[{PRIMARY_NAME}] Zone fetch failed: HTTP {resp.status_code}")
                 return None
             ac_list = resp.json().get("ac", [])
         except Exception as e:
-            print(f"[adsb.lol] Zone fetch failed: {e}")
+            logger.error(f"[{PRIMARY_NAME}] Zone fetch failed: {e}")
             return None
 
         results = []
@@ -233,7 +235,6 @@ class OpenSkyClient:
             lon = ac.get("lon")
             if lat is None or lon is None:
                 continue
-            # Filter to exact bounding box
             if not (lat_min <= lat <= lat_max and lon_min <= lon <= lon_max):
                 continue
             callsign = (ac.get("flight") or "").strip()
@@ -262,22 +263,91 @@ class OpenSkyClient:
 
         return results
 
+    def _fetch_opensky_zone(self, lat_min, lat_max, lon_min, lon_max):
+        """
+        Fetch zone states from OpenSky (fallback only).
+        Returns [] on failure, stale data, or an empty sky — this is the last
+        tier, so there's nothing further to fall back to.
+        """
+        import time as _time
+        params = {
+            "lamin": lat_min,
+            "lamax": lat_max,
+            "lomin": lon_min,
+            "lomax": lon_max,
+        }
+        try:
+            resp = requests.get(
+                f"{BASE_URL}/api/states/all",
+                headers=self._get_opensky_headers(),
+                params=params,
+                timeout=15,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            logger.error(f"[OpenSky] Zone fetch failed: {e}")
+            return []
+
+        raw_states = data.get("states") or []
+
+        now = _time.time()
+        for s in raw_states:
+            if len(s) > 4 and s[4] is not None:
+                age = now - s[4]
+                if age > 120:
+                    logger.warning(f"[OpenSky] Stale data detected ({int(age)}s old) — skipping")
+                    return []
+                break
+
+        results = []
+        for s in raw_states:
+            state = _parse_state(s)
+            if not state:
+                continue
+            if not state["callsign"]:
+                continue
+            alt_ft = state["altitude"]
+            if alt_ft < MIN_ALTITUDE or alt_ft > MAX_ALTITUDE:
+                continue
+            results.append(state)
+
+        if results:
+            logger.info(f"[OpenSky] Fallback returned {len(results)} aircraft")
+        return results
+
+    def _get_opensky_headers(self):
+        """Return auth headers for OpenSky if credentials are available."""
+        self._ensure_token()
+        if self._token:
+            return {"Authorization": f"Bearer {self._token}"}
+        return {}
+
     # ------------------------------------------------------------------
-    # Global callsign search (for tracked flight)
+    # Global callsign search (for tracked flight) — primary source only
     # ------------------------------------------------------------------
 
     def find_callsign(self, callsign):
         """
-        Search globally for a specific callsign using adsb.lol (free, no auth).
+        Search globally for a specific callsign using the primary source (free, no auth).
         Returns a state dict if found airborne, or None.
+
+        Unlike the zone scan, the tracked-flight lookup keeps pinging every
+        cycle even during a primary backoff window: it's a single lightweight
+        request, and when it times out or the flight isn't found the caller
+        dead-reckons the position instead. Going dark for the full backoff
+        would drop the tracked flight into estimate mode with no chance to
+        reacquire the moment the primary source responds again.
         """
         callsign_clean = callsign.strip()
         try:
             resp = requests.get(
-                f"https://api.adsb.lol/v2/callsign/{callsign_clean}",
+                _CALLSIGN_URL.format(callsign=callsign_clean),
+                headers=HTTP_HEADERS,
                 timeout=10,
             )
             if resp.status_code != 200:
+                logger.error(f"[{PRIMARY_NAME}] Callsign search failed: HTTP {resp.status_code}")
                 return None
             data = resp.json()
             ac_list = data.get("ac", [])
@@ -286,14 +356,19 @@ class OpenSkyClient:
 
             ac = ac_list[0]
 
-            # Must match callsign exactly and be airborne
             returned = (ac.get("flight") or "").strip().upper()
             if returned != callsign_clean.upper():
                 return None
 
-            on_ground = ac.get("alt_baro") == "ground" or ac.get("gs", 0) < 50
-            if on_ground:
-                return None
+            # A tracked flight that's already airborne can briefly return a
+            # missing/near-zero ground speed at the edge of coverage. Treating
+            # that as "landed" wrongly pins the progress bar to 100% (see
+            # _calc_progress). Only call it on-ground when the altitude actually
+            # confirms it: an explicit "ground", or a real low altitude + low
+            # speed. A gs dropout at cruise altitude stays airborne.
+            _alt = ac.get("alt_baro")
+            _alt_low = isinstance(_alt, (int, float)) and _alt < 1000
+            on_ground = _alt == "ground" or (_alt_low and (ac.get("gs") or 0) < 50)
 
             lat = ac.get("lat")
             lon = ac.get("lon")
@@ -306,22 +381,22 @@ class OpenSkyClient:
             vs       = ac.get("baro_rate", 0) or 0
 
             return {
-                "icao24":        ac.get("hex", ""),
-                "callsign":      callsign_clean,
-                "latitude":      lat,
-                "longitude":     lon,
-                "altitude":      int(alt_ft),
-                "ground_speed":  int(gs),  # already in knots from adsb.lol
-                "heading":       ac.get("track", 0) or 0,
+                "icao24":         ac.get("hex", ""),
+                "callsign":       callsign_clean,
+                "latitude":       lat,
+                "longitude":      lon,
+                "altitude":       int(alt_ft),
+                "ground_speed":   int(gs),
+                "heading":        ac.get("track", 0) or 0,
                 "vertical_speed": int(vs),
-                "on_ground":     False,
+                "on_ground":      on_ground,
             }
         except Exception as e:
-            print(f"[adsb.lol] Callsign search failed for {callsign}: {e}")
+            logger.error(f"[{PRIMARY_NAME}] Callsign search failed for {callsign}: {e}")
             return None
 
     # ------------------------------------------------------------------
-    # Flight trail (for farthest flights)
+    # Flight trail (for farthest flights) — OpenSky only
     # ------------------------------------------------------------------
 
     def get_flight_trail(self, icao24):
@@ -339,7 +414,7 @@ class OpenSkyClient:
                 timeout=15,
             )
             if resp.status_code != 200:
-                print(f"[OpenSky] Trail fetch HTTP {resp.status_code} for {icao24}")
+                logger.debug(f"[OpenSky] Trail fetch HTTP {resp.status_code} for {icao24}")
                 return []
             data   = resp.json()
             points = data.get("path", [])
@@ -350,5 +425,5 @@ class OpenSkyClient:
                         trail.append([p[1], p[2]])
             return trail
         except Exception as e:
-            print(f"[OpenSky] Trail fetch failed for {icao24}: {e}")
+            logger.error(f"[OpenSky] Trail fetch failed for {icao24}: {e}")
             return []

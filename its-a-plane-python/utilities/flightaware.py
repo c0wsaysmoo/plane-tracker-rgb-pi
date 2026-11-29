@@ -56,6 +56,18 @@ from utilities.airports import get_airport_coords as _airport_coords
 from utilities.airlines import get_airline_name as _lookup_airline
 
 _cache = {}
+_CACHE_MAX = 1000  # bound entry count; TTL'd-but-unevicted entries otherwise linger forever
+
+
+def _cache_put(key, entry):
+    """Insert into the callsign cache with a size cap (drops expired first, then oldest)."""
+    _cache[key] = entry
+    if len(_cache) > _CACHE_MAX:
+        now = time()
+        for k in [k for k, v in _cache.items() if now - v.get("ts", 0) >= CACHE_TTL]:
+            _cache.pop(k, None)
+        while len(_cache) > _CACHE_MAX:
+            _cache.pop(min(_cache, key=lambda k: _cache[k].get("ts", 0)), None)
 
 
 def is_available():
@@ -151,11 +163,17 @@ def _parse_flight(f):
         or operator_icao
     )
 
+    # If origin IATA is missing but we have coords, reverse-lookup nearest airport
+    origin_iata = origin.get("code_iata", "")
+    if not origin_iata and origin_lat and origin_lon:
+        from utilities.airports import get_nearest_airport
+        origin_iata = get_nearest_airport(origin_lat, origin_lon) or ""
+
     return {
         "airline_name": airline_name,
         "airline_icao": f.get("operator_icao", ""),
         "airline_iata": f.get("operator_iata", ""),
-        "origin_iata":  origin.get("code_iata", ""),
+        "origin_iata":  origin_iata,
         "origin_lat":   origin_lat,
         "origin_lon":   origin_lon,
         "dest_iata":    dest.get("code_iata", ""),
@@ -195,28 +213,28 @@ def get_flight_details(callsign):
             params={"max_pages": 1},
             timeout=10,
         )
+        calls, cost = _increment_usage(key)
         if r.status_code != 200:
             return {}
 
         flights = r.json().get("flights", [])
-        calls, cost = _increment_usage(key)
         print(f"[FlightAware] Key ...{key[-6:]} — call {calls} / ${cost:.3f} of ${FLIGHTAWARE_MONTHLY_LIMIT:.2f}")
 
         if not flights:
-            _cache[callsign] = {"data": {}, "ts": now}
+            _cache_put(callsign, {"data": {}, "ts": now})
             return {}
 
         from datetime import datetime, timezone, timedelta
         now_utc = datetime.now(timezone.utc)
 
         def _departed_recently(fl):
-            """True if flight actually departed within last 12 hours."""
+            """True if flight actually departed within last 24 hours."""
             actual = fl.get("actual_out") or fl.get("estimated_out")
             if not actual:
                 return False
             try:
                 dep = datetime.fromisoformat(actual.replace("Z", "+00:00"))
-                return timedelta(0) <= (now_utc - dep) <= timedelta(hours=12)
+                return timedelta(0) <= (now_utc - dep) <= timedelta(hours=24)
             except Exception:
                 return False
 
@@ -242,7 +260,7 @@ def get_flight_details(callsign):
         )
 
         result = _parse_flight(f)
-        _cache[callsign] = {"data": result, "ts": now}
+        _cache_put(callsign, {"data": result, "ts": now})
         return result
 
     except Exception as e:
@@ -269,11 +287,11 @@ def get_tracked_flight(callsign):
             params={"max_pages": 1},
             timeout=10,
         )
+        _increment_usage(key)
         if r.status_code != 200:
             return None
 
         flights = r.json().get("flights", [])
-        _increment_usage(key)
 
         if not flights:
             return None

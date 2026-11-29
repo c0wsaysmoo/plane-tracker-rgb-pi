@@ -41,7 +41,7 @@ _TLE_CACHE_FILE = os.path.join(_CACHE_DIR, "iss_tle.json")
 _POLL_INTERVAL = 1800      # recompute passes every 30 minutes
 _TLE_REFRESH = 43200       # refresh TLE every 12 hours
 _ALERT_WINDOW = 600        # show alert 10 minutes before pass
-_MIN_ELEVATION = 10        # minimum max-elevation to include a pass (degrees)
+_MIN_ELEVATION = 10        # overridden at runtime from config.ISS_MIN_ELEVATION
 _PREDICT_HOURS = 24        # how far ahead to predict
 
 # Compass direction from azimuth
@@ -128,6 +128,12 @@ def _compute_passes(lat, lon):
     if not _ensure_tle():
         return None
 
+    try:
+        import config as _cfg
+        min_elev = getattr(_cfg, "ISS_MIN_ELEVATION", _MIN_ELEVATION)
+    except Exception:
+        min_elev = _MIN_ELEVATION
+
     name, line1, line2 = _tle_lines
     iss = ephem.readtle(name, line1, line2)
 
@@ -155,7 +161,7 @@ def _compute_passes(lat, lon):
                 continue
 
             max_elev = math.degrees(float(max_alt))
-            if max_elev < _MIN_ELEVATION:
+            if max_elev < min_elev:
                 obs.date = set_time + ephem.minute
                 continue
 
@@ -187,7 +193,7 @@ def _compute_passes(lat, lon):
     with open(_CACHE_FILE, "w") as f:
         json.dump({"ts": time.time(), "passes": passes}, f)
 
-    logger.debug(f"[ISS] Computed {len(passes)} passes (>={_MIN_ELEVATION}°) "
+    logger.debug(f"[ISS] Computed {len(passes)} passes (>={min_elev}°) "
                  f"for next {_PREDICT_HOURS}h")
     return passes
 
@@ -412,10 +418,10 @@ def get_iss_passes(limit=5):
 
 
 def get_iss_alert():
-    """Return alert dict if an ISS pass is within 10 minutes, else None.
+    """Return alert dict if an ISS pass is within 10 minutes or overhead, else None.
 
-    Returns {"text": "ISS 3m", "color": "white"} or None.
-    When the pass is actively overhead, returns None (takeover scene handles it).
+    Returns {"text": "ISS 3m", "color": "white"} during the countdown,
+    {"text": "ISS VIS", "color": "white"} while the pass is in progress.
     """
     import config as cfg
     if not getattr(cfg, "ISS_ALERTS_ENABLED", True):
@@ -436,10 +442,10 @@ def get_iss_alert():
             seconds_until = (rise_time - now).total_seconds()
 
             if seconds_until < 0:
-                # Pass already started — takeover scene handles active passes
+                # Pass already started — show "ISS VIS" until it sets
                 duration = p.get("duration_sec", 0)
                 if seconds_until > -duration:
-                    return None  # suppress "ISS now!" — takeover scene is active
+                    return {"text": "ISS VIS", "color": "white"}
                 continue
 
             if seconds_until <= _ALERT_WINDOW:

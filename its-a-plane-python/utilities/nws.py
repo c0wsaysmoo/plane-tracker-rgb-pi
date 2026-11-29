@@ -5,6 +5,10 @@ Free, no API key required. US locations only.
 Polls https://api.weather.gov/alerts/active?point=LAT,LON
 Only Extreme and Severe alerts are surfaced.
 
+Air quality is handled separately: the current US AQI is polled from
+Open-Meteo (free, no key) on the same cycle, and "AQI ###" is shown once it
+reaches AQI_ALERT_THRESHOLD (config, default 151).
+
 Usage:
     from utilities.nws import get_nws_alerts
     alerts = get_nws_alerts()
@@ -22,6 +26,9 @@ import requests
 logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.weather.gov/alerts/active"
+_AQI_API_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+# latLong/current/ was retired 2026-10-01 (HTTP 410); ziplatlong is its replacement.
+_AIRNOW_API_URL = "https://www.airnowapi.org/aq/observation/current/ziplatlong/"
 _CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".cache")
 _CACHE_FILE = os.path.join(_CACHE_DIR, "nws_alerts.json")
 _POLL_INTERVAL = 600  # 10 minutes
@@ -30,6 +37,93 @@ _SEVERITY_COLOUR = {
     "Extreme": "red",
     "Severe":  "orange",
 }
+
+# Air quality is AQI-driven rather than NWS-event-driven: once the current
+# US AQI reaches AQI_ALERT_THRESHOLD (config, default 151) the display shows
+# "AQI ###" — so the NWS text alerts for these events are redundant and skipped.
+_AQI_REDUNDANT_EVENTS = {
+    "Dense Smoke Advisory",
+    "Air Quality Alert",
+    "Air Stagnation Advisory",
+}
+
+_DEFAULT_AQI_THRESHOLD = 151
+
+def _aqi_colour(aqi):
+    """Display colour for a US AQI value (IQAir/EPA bands)."""
+    if aqi > 300:
+        return "hazardous_mauve"  # 301+    Hazardous
+    if aqi > 200:
+        return "light_purple"     # 201-300 Very unhealthy
+    return "light_red"            # 151-200 Unhealthy
+    
+def _fetch_aqi_airnow(lat, lon, api_key):
+    """Fetch current US AQI from AirNow (EPA station data, NowCast).
+
+    This matches the number weather apps show and reacts within the hour to
+    smoke events. Returns the worst AQI across reported pollutants, or None.
+    """
+    try:
+        r = requests.get(
+            _AIRNOW_API_URL,
+            params={
+                "format": "application/json",
+                "latitude": lat,
+                "longitude": lon,
+                "distance": 15,
+                "API_KEY": api_key,
+            },
+            headers={"User-Agent": "its-a-plane-python/1.0"},
+            timeout=(5, 15),
+        )
+        r.raise_for_status()
+        data = r.json()
+        if not isinstance(data, list):
+            # No data in range comes back as a 200 with a WebServiceError envelope
+            logger.warning(f"[NWS] AirNow returned no observations: {data}")
+            return None
+        values = [o.get("nowcastAQI", o.get("AQI")) for o in data]
+        valid = [v for v in values if isinstance(v, (int, float)) and v >= 0]  # -999 = missing
+        return int(round(max(valid))) if valid else None
+    except Exception as e:
+        # requests errors embed the full URL — keep the API key out of the logs
+        logger.error(f"[NWS] AirNow AQI fetch failed: {str(e).replace(api_key, '***')}")
+        return None
+
+
+def _fetch_aqi_open_meteo(lat, lon):
+    """Fetch current US AQI from Open-Meteo (free, no key). Returns int or None.
+
+    Model-based, so it can lag/underestimate station readings during fast-moving
+    smoke events — used only as a fallback when no AirNow key is configured.
+    """
+    try:
+        r = requests.get(
+            _AQI_API_URL,
+            params={"latitude": lat, "longitude": lon, "current": "us_aqi"},
+            headers={"User-Agent": "its-a-plane-python/1.0"},
+            timeout=(5, 15),
+        )
+        r.raise_for_status()
+        aqi = r.json().get("current", {}).get("us_aqi")
+        return int(round(aqi)) if aqi is not None else None
+    except Exception as e:
+        logger.error(f"[NWS] Open-Meteo AQI fetch failed: {e}")
+        return None
+
+
+def _fetch_aqi(lat, lon):
+    """Current US AQI: AirNow if a key is configured, else Open-Meteo."""
+    try:
+        import config as cfg
+        api_key = getattr(cfg, "AIRNOW_API_KEY", "")
+    except Exception:
+        api_key = ""
+    if api_key:
+        aqi = _fetch_aqi_airnow(lat, lon, api_key)
+        if aqi is not None:
+            return aqi
+    return _fetch_aqi_open_meteo(lat, lon)
 
 # NWS event name → ≤10 char display string
 # Based on official NWS hazard map list (weather.gov/help-map, updated March 10, 2025)
@@ -219,7 +313,7 @@ def _suppress_watches(alerts):
     return filtered
 
 
-def _fetch(lat, lon):
+def _fetch(lat, lon, aqi_threshold=_DEFAULT_AQI_THRESHOLD):
     """Fetch active alerts from NWS for the given coordinates."""
     try:
         r = requests.get(
@@ -235,14 +329,20 @@ def _fetch(lat, lon):
         for feature in features:
             props = feature.get("properties", {})
             severity = props.get("severity", "")
+            event = props.get("event", "WX ALERT")
             if severity not in _SEVERITY_COLOUR:
                 continue
-            event = props.get("event", "WX ALERT")
+            if event.strip() in _AQI_REDUNDANT_EVENTS:
+                continue
             logger.debug(f"[NWS] Raw event: {event!r}  severity: {severity!r}")
             color = _EVENT_COLOUR_OVERRIDE.get(event.strip(), _SEVERITY_COLOUR[severity])
             alerts.append({"text": _abbreviate(event), "color": color})
 
         alerts = _suppress_watches(alerts)
+
+        aqi = _fetch_aqi(lat, lon)
+        if aqi is not None and aqi >= aqi_threshold:
+            alerts.append({"text": f"AQI {aqi}", "color": _aqi_colour(aqi)})
 
         os.makedirs(_CACHE_DIR, exist_ok=True)
         with open(_CACHE_FILE, "w") as f:
@@ -269,12 +369,12 @@ def _load_cache():
     return None, 0
 
 
-def _background_refresh(lat, lon):
+def _background_refresh(lat, lon, aqi_threshold):
     """Run the blocking fetch off the caller's thread. Releases _lock when done."""
     global _cached_data, _cached_ts
     try:
         now = time.time()
-        data = _fetch(lat, lon)
+        data = _fetch(lat, lon, aqi_threshold)
         if data is not None:
             _cached_data = data
             _cached_ts = now
@@ -285,7 +385,7 @@ def _background_refresh(lat, lon):
         _lock.release()
 
 
-def _refresh(lat, lon):
+def _refresh(lat, lon, aqi_threshold):
     """Return cached alerts immediately; kick off a background fetch if stale.
 
     Never blocks on the network. Previously this had no lock at all, so a
@@ -312,7 +412,9 @@ def _refresh(lat, lon):
 
     # Stale or missing — try to claim the refresh slot without blocking.
     if _lock.acquire(blocking=False):
-        threading.Thread(target=_background_refresh, args=(lat, lon), daemon=True).start()
+        threading.Thread(
+            target=_background_refresh, args=(lat, lon, aqi_threshold), daemon=True
+        ).start()
     # else: a refresh is already in flight elsewhere — fall through and
     # return whatever we've got.
 
@@ -337,8 +439,9 @@ def get_nws_alerts():
             logger.warning(f"[NWS] Cannot parse TEMPERATURE_LOCATION: {location!r}")
             return []
         lat, lon = parts[0].strip(), parts[1].strip()
+        aqi_threshold = getattr(cfg, "AQI_ALERT_THRESHOLD", _DEFAULT_AQI_THRESHOLD)
     except Exception as e:
         logger.error(f"[NWS] Config error: {e}")
         return []
 
-    return _refresh(lat, lon)
+    return _refresh(lat, lon, aqi_threshold)

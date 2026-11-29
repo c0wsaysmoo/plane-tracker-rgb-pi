@@ -29,6 +29,18 @@ from utilities.airlines import get_airline_name as _lookup_airline
 
 _cache    = {}
 CACHE_TTL = 3600  # 1 hour
+_CACHE_MAX = 1000  # bound entry count; TTL'd-but-unevicted entries otherwise linger forever
+
+
+def _cache_put(key, entry):
+    """Insert into the callsign cache with a size cap (drops expired first, then oldest)."""
+    _cache[key] = entry
+    if len(_cache) > _CACHE_MAX:
+        now = time()
+        for k in [k for k, v in _cache.items() if now - v.get("ts", 0) >= CACHE_TTL]:
+            _cache.pop(k, None)
+        while len(_cache) > _CACHE_MAX:
+            _cache.pop(min(_cache, key=lambda k: _cache[k].get("ts", 0)), None)
 
 
 def _to_unix(dt_str):
@@ -91,7 +103,7 @@ class FR24Client:
 
             flights = r.json().get("data", [])
             if not flights:
-                _cache[callsign] = {"data": {}, "ts": now}
+                _cache_put(callsign, {"data": {}, "ts": now})
                 return {}
 
             # Prefer live flight (flight_ended=false), then most recent
@@ -139,7 +151,7 @@ class FR24Client:
                 "trail":        [],
             }
 
-            _cache[callsign] = {"data": result, "ts": now}
+            _cache_put(callsign, {"data": result, "ts": now})
             return result
 
         except Exception as e:

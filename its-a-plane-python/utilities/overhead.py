@@ -1,8 +1,13 @@
 """
 overhead.py — Auto-selects master or slave mode based on config.
-If MASTER_TRACKER = "" this Pi runs the full OpenSky + FR24 stack.
+If MASTER_TRACKER = "" this Pi runs the full ADS-B + route-lookup stack.
 If MASTER_TRACKER = "hostname" this Pi polls the master for data.
 """
+
+import logging
+from collections import OrderedDict
+
+logger = logging.getLogger(__name__)
 
 try:
     from config import MASTER_TRACKER
@@ -21,7 +26,7 @@ if MASTER_TRACKER:
     try:
         from config import LOCATION_HOME as _SLAVE_HOME
     except Exception:
-        _SLAVE_HOME = [41.882852, -87.623356]
+        _SLAVE_HOME = [41.882724, -87.623350]
 
     try:
         from config import DISTANCE_UNITS as _DISTANCE_UNITS
@@ -61,12 +66,9 @@ if MASTER_TRACKER:
         return flights
 
     def _url(path):
-        host = MASTER_TRACKER.strip().rstrip("/")
+        host = MASTER_TRACKER.rstrip("/")
         if not host.startswith("http"):
-            if ":" not in host:
-                host = f"http://{host}.local:8080"
-            else:
-                host = f"http://{host}"
+            host = f"http://{host}.local:8080"
         return f"{host}{path}"
 
     class Overhead:
@@ -74,17 +76,20 @@ if MASTER_TRACKER:
             self._lock = Lock()
             self._data, self._tracked_data = [], None
             self._new_data = self._processing = False
-            self._fetch_ok = True
+            self._fr24_ok = True
             self._master_connected = None
-            print(f"[Overhead] Slave mode — polling master at {_url('')}")
+            logger.info(f"[Overhead] Slave mode — polling master at {_url('')}")
 
         def grab_data(self):
+            with self._lock:
+                if self._processing:
+                    return
+                self._processing = True
             Thread(target=self._grab, daemon=True).start()
 
         def _grab(self):
             with self._lock:
                 self._new_data = False
-                self._processing = True
             try:
                 r = requests.get(_url("/overhead/json"), timeout=10)
                 r.raise_for_status()
@@ -96,23 +101,21 @@ if MASTER_TRACKER:
                     tr = requests.get(_url("/tracked/json/live"), timeout=10)
                     tr.raise_for_status()
                     td = tr.json()
-                    # Only show forecast (pre-departure) on slave — not live/airborne flights
-                    if td.get("callsign") and not td.get("is_live"):
-                        tracked = td
+                    tracked = td if td.get("callsign") else None
                 except Exception as e:
-                    print(f"[Slave] Tracked poll failed: {e}")
+                    logger.warning(f"[Slave] Tracked poll failed: {e}")
                 with self._lock:
                     self._data, self._tracked_data = data, tracked
                     self._new_data = True
                     self._processing = False
                     self._master_connected = True
             except (ConnectionError, NewConnectionError, MaxRetryError) as e:
-                print(f"[Slave] Cannot reach master: {e}")
+                logger.error(f"[Slave] Cannot reach master: {e}")
                 with self._lock:
                     self._new_data = self._processing = False
                     self._master_connected = False
             except Exception as e:
-                print(f"[Slave] Error: {e}")
+                logger.exception("[Slave] Error")
                 with self._lock:
                     self._new_data = self._processing = False
                     self._master_connected = False
@@ -134,7 +137,7 @@ if MASTER_TRACKER:
         @property
         def data_is_empty(self): return len(self._data) == 0
         @property
-        def fetch_ok(self): return self._fetch_ok
+        def fr24_ok(self): return self._fr24_ok
         @property
         def last_source(self):
             if self._master_connected is True:  return "MasterOK"
@@ -143,15 +146,15 @@ if MASTER_TRACKER:
 
 else:
         # ---------------------------------------------------------------
-        # MASTER MODE — full OpenSky + FR24 stack
+        # MASTER MODE — full ADS-B + route-lookup stack
         # ---------------------------------------------------------------
-        print("[Overhead] Master mode — running full OpenSky + FR24 stack")
+        logger.info("[Overhead] Master mode — running full ADS-B + route-lookup stack")
 
         import os
         import json
         import math
         import requests as _requests
-        from datetime import date
+        from datetime import date, datetime
         from time import sleep, time
         from threading import Thread, Lock
 
@@ -167,8 +170,38 @@ else:
 
         from setup import email_alerts
         from web import map_generator, upload_helper
-        from utilities.opensky import OpenSkyClient
-        from utilities.routelookup import RouteClient as FR24Client
+        
+        # --- PATCHED IMPORTS ---
+        from utilities.opensky    import OpenSkyClient, PRIMARY_NAME
+        from utilities.routelookup import RouteClient
+        from utilities.adsbdb     import get_aircraft_info
+        from utilities.airlines   import get_airline_name
+        # -----------------------
+
+        import re as _re_cs
+        _ICAO_CALLSIGN_RE = _re_cs.compile(r"^[A-Z]{3}[A-Z0-9]+$")
+        # All-letter registration callsigns that would otherwise pass the
+        # ICAO test: Canada C-F/C-G/C-I (CGABC), Mexico XA/XB/XC (XAABC).
+        _REG_CALLSIGN_RE  = _re_cs.compile(r"^(C[FGI]|X[ABC])[A-Z]{3}$")
+
+        def resolve_airline(aircraft, route, callsign):
+            """Airline display name: adsbdb operator (trustee names already
+            filtered out) → route source name → ICAO callsign-prefix lookup.
+            Planes flying under their own registration show the raw
+            registered owner (even a trustee) instead of a prefix match."""
+            name = aircraft.get("operator") or route.get("airline_name", "")
+            if name:
+                return name
+            callsign = (callsign or "").upper()
+            owner = aircraft.get("registered_owner", "")
+            if not _ICAO_CALLSIGN_RE.match(callsign):
+                return owner
+            reg = aircraft.get("registration", "").replace("-", "").upper()
+            if reg and reg == callsign:
+                return owner
+            if _REG_CALLSIGN_RE.match(callsign):
+                return owner
+            return get_airline_name(callsign[:3], callsign=callsign)
 
         try:
             from config import ZONE_HOME, LOCATION_HOME
@@ -203,6 +236,16 @@ else:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
 
+        def _write_current_tracked(tracked_data):
+            """Publish the live tracked flight dict for slave trackers to poll.
+            Writes {"callsign": ""} when nothing is being tracked live."""
+            try:
+                path = os.path.join(BASE_DIR, "current_tracked.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(tracked_data or {"callsign": ""}, f)
+            except Exception as e:
+                logger.error(f"Failed to write current_tracked.json: {e}")
+
         def ordinal(n):
             return f"{n}{'tsnrhtdd'[(n//10 % 10 != 1) * (n % 10 < 4) * n % 10::4]}"
 
@@ -234,14 +277,75 @@ else:
             return haversine(lat, lon, LOCATION_DEFAULT[0], LOCATION_DEFAULT[1])
 
         def estimate_stale_data(last_data):
+            """Dead-reckon a tracked flight forward when we temporarily lose it
+            (primary-source timeout or a no-coverage gap). Advances the position along
+            the last heading, then recomputes distance-remaining and ETA from the
+            projected position so the whole display keeps moving smoothly instead
+            of freezing or snapping to an edge. is_live=False marks it estimated
+            (red marker). Anchored on the last live sample, so each cycle projects
+            from the same point with a growing elapsed time — stable and monotonic."""
             data = dict(last_data)
             data["is_live"] = False
-            speed_kts = data.get("ground_speed", 0)
             last_ts   = data.get("last_seen_ts")
             if not last_ts:
                 return data
-            elapsed_hrs  = (time() - last_ts) / 3600
-            elapsed_mins = elapsed_hrs * 60
+            speed_kts   = data.get("ground_speed", 0) or 0
+            elapsed_hrs = max(0.0, (time() - last_ts) / 3600)
+
+            def _to_display(nm):
+                # nm is nautical miles: →km ×1.852, →statute miles ×1.15078
+                if DISTANCE_UNITS == "metric":   return nm * 1.852
+                if DISTANCE_UNITS == "nautical": return nm
+                return nm * 1.15078
+
+            # 1) Project the last known position forward along the last heading.
+            lat     = data.get("latitude")
+            lon     = data.get("longitude")
+            heading = data.get("heading")
+            projected = False
+            if lat is not None and lon is not None and heading is not None and speed_kts > 0:
+                ang  = (speed_kts * elapsed_hrs) / 3440.07   # angular distance (radians)
+                brng = math.radians(heading)
+                la1  = math.radians(lat)
+                lo1  = math.radians(lon)
+                la2  = math.asin(math.sin(la1) * math.cos(ang)
+                                 + math.cos(la1) * math.sin(ang) * math.cos(brng))
+                lo2  = lo1 + math.atan2(math.sin(brng) * math.sin(ang) * math.cos(la1),
+                                        math.cos(ang) - math.sin(la1) * math.sin(la2))
+                data["latitude"]  = math.degrees(la2)
+                data["longitude"] = (math.degrees(lo2) + 540) % 360 - 180
+                data.pop("nearest_landmark", None)   # force recompute from new position
+                projected = True
+
+            # 2) Recompute distance-remaining + ETA from the projected position.
+            dest_lat = data.get("dest_lat")
+            dest_lon = data.get("dest_lon")
+            if projected and dest_lat and dest_lon:
+                la1 = math.radians(data["latitude"])
+                lo1 = math.radians(data["longitude"])
+                la2 = math.radians(dest_lat)
+                lo2 = math.radians(dest_lon)
+                a = (math.sin((la2 - la1) / 2) ** 2
+                     + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2)
+                rem_nm  = 3440.07 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+                rem_disp = _to_display(rem_nm)
+                # Never show more distance than last known — the plane only
+                # advances toward the destination in this model, so if a long
+                # gap projects it past the field, hold at arrival rather than
+                # letting the marker slide back left.
+                anchor_rem = last_data.get("dist_remaining")
+                if anchor_rem is not None:
+                    rem_disp = min(rem_disp, anchor_rem)
+                data["dist_remaining"]       = rem_disp
+                data["distance_destination"] = rem_disp
+                hrs = rem_nm / speed_kts if speed_kts > 0 else 0
+                data["time_estimated_arrival"] = time() + hrs * 3600
+                total_mins = int(hrs * 60)
+                h, m = divmod(total_mins, 60)
+                data["time_remaining"] = f"{h}:{m:02d}" if h > 0 else f"{m}m"
+                return data
+
+            # 3) Fallback (no heading/position or no dest coords): decrement scalars.
             last_time_str = data.get("time_remaining", "")
             if last_time_str:
                 try:
@@ -250,16 +354,14 @@ else:
                         last_mins = int(parts[0]) * 60 + int(parts[1])
                     else:
                         last_mins = int(last_time_str.replace("m", ""))
-                    est_mins = max(0, last_mins - int(elapsed_mins))
-                    h = est_mins // 60
-                    m = est_mins % 60
+                    est_mins = max(0, last_mins - int(elapsed_hrs * 60))
+                    h, m = divmod(est_mins, 60)
                     data["time_remaining"] = f"{h}:{m:02d}" if h > 0 else f"{m}m"
                 except (ValueError, IndexError):
                     pass
             last_dist = data.get("dist_remaining")
             if last_dist is not None and speed_kts > 0:
-                speed_display = speed_kts * (1.852 if DISTANCE_UNITS == "metric" else 1.15078)
-                data["dist_remaining"] = max(0, last_dist - speed_display * elapsed_hrs)
+                data["dist_remaining"] = max(0, last_dist - _to_display(speed_kts * elapsed_hrs))
             return data
 
         def _load_counter_log():
@@ -278,44 +380,51 @@ else:
                 from datetime import date, timedelta
                 cutoff = str(date.today() - timedelta(days=_max_days))
                 data = {k: v for k, v in data.items() if k >= cutoff}
+            # Compact separators: this file only grows, and it's re-read in full by
+            # the web stats pages, so no indent (~30% smaller).
             with open(COUNTER_FILE, "w") as f:
-                json.dump(data, f, indent=2)
+                json.dump(data, f, separators=(",", ":"))
 
         def calculate_eta(dist_nm, speed_kts, altitude_ft, vertical_speed=0):
-            """
-            Three-phase ETA calculation accounting for climb, cruise, and descent.
-            - Cruise/climb: splits remaining distance into cruise segment + future descent
-            - Descent:      uses 75% of current speed for all remaining distance
-            - Vector buffer: adds distance for approach maneuvering near airport
-            """
             import math as _m
-
-            # Approach vector buffer
             if dist_nm < 15:
                 dist_nm += 6
             elif dist_nm < 50:
                 dist_nm *= 1.15
 
-            TOD_dist   = altitude_ft / 1000 * 3   # 3:1 rule — feet to nm
-            desc_speed = speed_kts * 0.75          # average speed through descent
+            TOD_dist   = altitude_ft / 1000 * 3
+            desc_speed = speed_kts * 0.75
 
             if vertical_speed < -200:
-                # Already descending — use descent speed for everything remaining
                 hours = dist_nm / desc_speed
             else:
-                # Climbing or cruising — split at TOD
-                # If climbing, current speed is low and self-corrects each OpenSky cycle
                 descent_dist = min(TOD_dist, dist_nm)
                 cruise_dist  = max(0, dist_nm - descent_dist)
                 hours = (cruise_dist / speed_kts) + (descent_dist / desc_speed)
 
             return hours
 
+        # Callsigns already counted today. With this, the counter file is only read
+        # and rewritten when a new callsign appears, instead of for every flight on
+        # every 30 s poll. If the file changes on disk (edited or deleted), the
+        # mtime check makes the next call re-read it.
+        _counter_seen = {"date": None, "mtime": None, "callsigns": set()}
+
+        def _counter_mtime():
+            try:
+                return os.path.getmtime(COUNTER_FILE)
+            except OSError:
+                return None
+
         def log_flight_count(callsign, entry=None):
             if entry is None: entry = {}
             from datetime import datetime
             now     = datetime.now()
             today   = str(now.date())
+            if (_counter_seen["date"] == today
+                    and _counter_seen["mtime"] == _counter_mtime()
+                    and (not callsign or callsign in _counter_seen["callsigns"])):
+                return
             now_str = now.strftime("%H:%M:%S")
             log     = _load_counter_log()
             if today not in log:
@@ -333,19 +442,44 @@ else:
                 log[today]["count"]     = len(log[today]["flights"])
                 log[today]["last_seen"] = now_str
                 _save_counter_log(log)
+            _counter_seen["date"]      = today
+            _counter_seen["mtime"]     = _counter_mtime()
+            _counter_seen["callsigns"] = {e.get("callsign") for e in log[today]["flights"]}
 
-        def load_tracked_callsign():
-            """Return (callsign, scheduled_departure_ts, cached_route, airborne) from tracked_flight.json."""
+        # Seconds before a leg's scheduled departure that we start polling for it
+        TRACKED_POLL_WINDOW_SECS = 30 * 60
+
+        def load_tracked_file():
+            """Return the full tracked_flight.json dict."""
             try:
                 with open(TRACKED_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                cs       = data.get("callsign", "").strip().upper()
-                dep      = data.get("scheduled_departure")   # Unix timestamp or None
-                route    = data.get("cached_route")          # dict saved at search time, or None
-                airborne = bool(data.get("airborne"))        # flight was already live when saved
-                return cs, dep, route, airborne
+                    return json.load(f)
             except (FileNotFoundError, json.JSONDecodeError):
-                return "", None, None, False
+                return {"callsign": ""}
+
+        def tracked_leg_key(tracked_file):
+            """Identity of the current leg. Keyed on more than the callsign so that
+            a through-flight (same number LAX→DEN then DEN→ORD) still counts as a
+            new leg and resets the per-flight state."""
+            return "|".join(str(tracked_file.get(k) or "") for k in
+                            ("callsign", "flight_id", "scheduled_departure"))
+
+        def advance_tracked_queue():
+            """Promote the next queued leg to current, or clear tracking if the
+            queue is empty. Returns the new tracked_flight.json dict."""
+            tracked_file = load_tracked_file()
+            queue = tracked_file.get("queue") or []
+            if queue:
+                new_file = dict(queue[0])
+                new_file["leg"] = (tracked_file.get("leg") or 1) + 1
+                if queue[1:]:
+                    new_file["queue"] = queue[1:]
+                logger.info(f"[Tracked] Advancing to leg {new_file['leg']}: {new_file.get('callsign')}")
+            else:
+                new_file = {"callsign": ""}
+            with open(TRACKED_FILE, "w", encoding="utf-8") as f:
+                json.dump(new_file, f, indent=2)
+            return new_file
 
         def log_flight_data(entry):
             try:
@@ -377,7 +511,7 @@ else:
                     subject = f"New {ordinal(rank)} Closest Flight - {entry.get('callsign','Unknown')}"
                     email_alerts.send_flight_summary(subject, entry, map_url=url)
             except Exception as e:
-                print("Failed to log closest flight:", e)
+                logger.exception("Failed to log closest flight")
 
         def log_farthest_flight(entry, opensky=None):
             try:
@@ -389,11 +523,30 @@ else:
                 far     = d_o if reason == "origin" else d_d
                 airport = entry.get(reason)
                 if not airport or airport in ("?", "???", ""):
-                    # Use callsign as unique key for unknown airports
-                    airport = f"_{entry.get('callsign', 'UNKNOWN')}"
                     return
 
-                # Fetch actual flown trail from OpenSky using icao24
+                lst         = safe_load_json(LOG_FILE_FARTHEST)
+                for f in lst:
+                    f["farthest_value"] = float(f.get("farthest_value", 0))
+                airport_map = {f["_airport"]: f for f in lst}
+                existing    = airport_map.get(airport)
+                notify      = False
+                if existing:
+                    if (entry.get("distance") or 9e9) < existing.get("distance", 9e9):
+                        lst = [entry if f["_airport"] == airport else f for f in lst]
+                    else:
+                        return
+                else:
+                    if len(lst) >= MAX_FARTHEST:
+                        if far <= min(f["farthest_value"] for f in lst):
+                            return
+                        lst.sort(key=lambda x: x["farthest_value"])
+                        lst.pop(0)
+                    lst.append(entry)
+                    notify = True
+
+                # Only now, once the flight has made the list, fetch its trail for
+                # the map. This used to run for every flight on every poll.
                 icao24 = entry.get("icao24", "")
                 if icao24 and not entry.get("trail") and opensky:
                     try:
@@ -406,69 +559,70 @@ else:
                 entry["reason"]         = reason
                 entry["farthest_value"] = far
                 entry["_airport"]       = airport
-                lst         = safe_load_json(LOG_FILE_FARTHEST)
-                # Ensure all farthest_values are floats
-                for f in lst:
-                    f["farthest_value"] = float(f.get("farthest_value", 0))
-                airport_map = {f["_airport"]: f for f in lst}
-                existing    = airport_map.get(airport)
-                notify      = False
-                if existing:
-                    if far > existing.get("farthest_value", 0):
-                        lst = [entry if f["_airport"] == airport else f for f in lst]
-                        # No email for updates to existing airports
-                    else:
-                        return
-                else:
-                    if len(lst) >= MAX_FARTHEST:
-                        if far <= min(f["farthest_value"] for f in lst):
-                            return
-                        lst.sort(key=lambda x: x["farthest_value"])
-                        lst.pop(0)
-                    lst.append(entry)
-                    notify = True
                 lst.sort(key=lambda x: float(x.get("farthest_value", 0)), reverse=True)
                 lst = lst[:MAX_FARTHEST]
                 safe_write_json(LOG_FILE_FARTHEST, lst)
+                html = map_generator.generate_farthest_map(lst, filename="farthest.html")
                 if notify:
-                    html = map_generator.generate_farthest_map(lst, filename="farthest.html")
                     url  = upload_helper.upload_map_to_server(html)
                     rank = next(i for i,f in enumerate(lst) if f["_airport"] == airport) + 1
                     cs   = entry.get("callsign", "UNKNOWN")
                     subject = (f"New Farthest Flight ({reason}) - {cs}" if rank == 1 else f"{ordinal(rank)}-Farthest Flight ({reason}) - {cs}")
                     email_alerts.send_flight_summary(subject, entry, reason, map_url=url)
             except Exception as e:
-                print("Failed to log farthest flight:", e)
+                logger.exception("Failed to log farthest flight")
+
         class Overhead:
             def __init__(self):
                 self._opensky  = OpenSkyClient()
-                self._fr24     = FR24Client()  # RouteClient from routelookup.py
+                self._routes   = RouteClient()
                 self._lock     = Lock()
-                self._data         = []
-                self._tracked_data = None
-                self._new_data     = False
-                self._processing   = False
-                self._fetch_ok     = True
-                self._flight_cache = {}
+                self._data             = []
+                self._tracked_data     = None
+                self._new_data         = False
+                self._processing       = False
+                self._route_cache      = {}   # callsign → route dict (1 hr TTL handled by RouteClient)
+                self._aircraft_cache   = OrderedDict()   # icao24 → adsbdb dict (bounded, see _remember_aircraft)
+                self._AIRCRAFT_CACHE_MAX = 3000
                 self._tracked_was_live        = False
                 self._tracked_miss_count      = 0
                 self._TRACKED_MISS_THRESHOLD  = 3
                 self._tracked_last_callsign   = ""
+                self._tracked_last_key        = ""
+                self._tracked_pos_source      = ""
                 self._tracked_last_eta        = None
                 self._tracked_last_data       = None
-                self._tracked_route_cached    = None  # cached route info from API
-                self._tracked_route_callsign  = ""    # callsign the cache is for
-                self._tracked_just_airborne   = False # True for one cycle after first airborne detection
+                self._tracked_route_cached    = None
+                self._tracked_route_callsign  = ""
+                self._tracked_route_refreshed = False  # True after first live route refresh
+                self._tracked_first_airborne_ts = None  # timestamp when first seen airborne
+
+            def _remember_aircraft(self, icao24, data):
+                """Bounded insert for the aircraft cache — prevents unbounded RAM growth.
+
+                Aircraft info is static per airframe, so we keep the most-recently-seen
+                self._AIRCRAFT_CACHE_MAX entries and evict the oldest. Near a busy airport
+                the icao24 space is effectively unbounded, so this cap is what stops the
+                slow memory climb that used to exhaust RAM after ~2 weeks.
+                """
+                c = self._aircraft_cache
+                c[icao24] = data
+                c.move_to_end(icao24)
+                while len(c) > self._AIRCRAFT_CACHE_MAX:
+                    c.popitem(last=False)
 
             def grab_data(self):
+                with self._lock:
+                    if self._processing:
+                        return
+                    self._processing = True
                 Thread(target=self._grab, daemon=True).start()
 
             def _grab(self):
                 with self._lock:
                     self._new_data   = False
-                    self._processing = True
 
-                self._fr24._last_source = None
+                self._routes._last_source = None
                 overhead_data = []
                 tracked_data  = None
 
@@ -478,48 +632,80 @@ else:
                     zone_states = zone_states[:MAX_FLIGHT_LOOKUP]
 
                     current_callsigns = {s["callsign"] for s in zone_states}
-                    self._flight_cache = {k: v for k, v in self._flight_cache.items() if k in current_callsigns}
+                    self._route_cache = {k: v for k, v in self._route_cache.items()
+                                         if k in current_callsigns}
+
+                    try:
+                        from config import BLOCKED_CALLSIGNS
+                        _BLOCKED = {c.upper() for c in BLOCKED_CALLSIGNS}
+                    except Exception:
+                        _BLOCKED = set()
 
                     for state in zone_states:
                         callsign  = state["callsign"]
+                        if callsign.upper() in _BLOCKED:
+                            continue
+                        icao24    = state.get("icao24", "")
                         plane_lat = state["latitude"]
                         plane_lon = state["longitude"]
-
-                        try:
-                            import config as _cfg_mod
-                            if callsign in _cfg_mod.BLOCKED_CALLSIGNS:
-                                continue
-                        except Exception:
-                            pass
-
-                        if callsign in self._flight_cache:
-                            details = self._flight_cache[callsign]
+                        # ── Source 1: adsbdb
+                        aircraft = self._aircraft_cache.get(icao24)
+                        if aircraft is None:
+                            aircraft = get_aircraft_info(icao24) if icao24 else {}
+                            self._remember_aircraft(icao24, aircraft)
+                            icao_type = aircraft.get("icao_type", "")
+                            if icao_type:
+                                try:
+                                    from utilities.unknowns import log_unknown_aircraft
+                                    log_unknown_aircraft(icao_type, callsign=callsign)
+                                except Exception:
+                                    pass
                         else:
-                            details = self._fr24.get_flight_details(callsign, plane_lat, plane_lon)
-                            if not details:
-                                continue
-                            self._flight_cache[callsign] = details
+                            self._aircraft_cache.move_to_end(icao24)  # LRU touch on hit
 
-                        dist_home  = distance_from_home(plane_lat, plane_lon)
-                        bearing    = plane_bearing(plane_lat, plane_lon)
-                        origin_lat = details.get("origin_latitude")
-                        origin_lon = details.get("origin_longitude")
-                        dest_lat   = details.get("destination_latitude")
-                        dest_lon   = details.get("destination_longitude")
+                        # ── Source 2: RouteClient
+                        route = self._route_cache.get(callsign)
+                        if route is None:
+                            route = self._routes.get_route(callsign, plane_lat, plane_lon)
+                            self._route_cache[callsign] = route
+
+                        airline_final = resolve_airline(aircraft, route, callsign)
+
+                        # ── Merge logic (minus photo/manufacturer/type_full)
+                        origin_lat = route.get("origin_latitude")
+                        origin_lon = route.get("origin_longitude")
+                        dest_lat   = route.get("destination_latitude")
+                        dest_lon   = route.get("destination_longitude")
                         dist_o = haversine(plane_lat, plane_lon, origin_lat, origin_lon) if origin_lat else 0
-                        dist_d = haversine(plane_lat, plane_lon, dest_lat, dest_lon) if dest_lat else 0
+                        dist_d = haversine(plane_lat, plane_lon, dest_lat,   dest_lon)   if dest_lat   else 0
 
                         entry = {
-                            **details,
+                            "plane":   aircraft.get("icao_type") or route.get("plane_type", ""),
+                            "airline": airline_final,
+                            "registration":   aircraft.get("registration", ""),
+                            "owner_icao":     callsign[:3] if len(callsign) >= 3 else "",
+                            "owner_iata":     "N/A",
+                            "origin":                route.get("origin", "?"),
+                            "origin_latitude":       origin_lat,
+                            "origin_longitude":      origin_lon,
+                            "destination":           route.get("destination", "?"),
+                            "destination_latitude":  dest_lat,
+                            "destination_longitude": dest_lon,
+                            "time_scheduled_departure": route.get("time_scheduled_departure"),
+                            "time_scheduled_arrival":   route.get("time_scheduled_arrival"),
+                            "time_real_departure":      route.get("time_real_departure"),
+                            "time_estimated_arrival":   route.get("time_estimated_arrival"),
+                            "trail":                    route.get("trail", []),
+                            "callsign":             callsign,
+                            "icao24":               icao24,
                             "plane_latitude":       plane_lat,
                             "plane_longitude":      plane_lon,
-                            "vertical_speed":       state["vertical_speed"],
                             "altitude":             state.get("altitude", 0),
-                            "heading":              state.get("heading"),
-                            "callsign":             callsign,
-                            "icao24":               state.get("icao24", ""),
-                            "distance":             dist_home,
-                            "direction":            degrees_to_cardinal(bearing),
+                            "ground_speed":         state.get("ground_speed", 0),
+                            "heading":              state.get("heading", 0),
+                            "vertical_speed":       state.get("vertical_speed", 0),
+                            "distance":             distance_from_home(plane_lat, plane_lon),
+                            "direction":            degrees_to_cardinal(plane_bearing(plane_lat, plane_lon)),
                             "distance_origin":      dist_o,
                             "distance_destination": dist_d,
                         }
@@ -529,259 +715,348 @@ else:
                         log_farthest_flight(entry, opensky=self._opensky)
                         log_flight_count(callsign, entry)
 
-                    tracked_callsign, tracked_sched_dep, tracked_cached_route, tracked_airborne = load_tracked_callsign()
+                    # ── Tracked flight logic ──────────────────────────────────────────
+                    tracked_file     = self._maybe_advance_leg(load_tracked_file())
+                    tracked_callsign = (tracked_file.get("callsign") or "").strip().upper()
                     if tracked_callsign:
-                        # Reset state if callsign changed
-                        if tracked_callsign != self._tracked_last_callsign:
+                        leg_key = tracked_leg_key(tracked_file)
+                        if leg_key != self._tracked_last_key:
+                            self._tracked_last_key        = leg_key
                             self._tracked_last_callsign   = tracked_callsign
+                            self._tracked_pos_source      = ""
                             self._tracked_was_live        = False
                             self._tracked_miss_count      = 0
                             self._tracked_last_eta        = None
                             self._tracked_last_data       = None
-                            self._tracked_route_cached    = None
                             self._tracked_route_callsign  = ""
-                            self._tracked_just_airborne   = False
-
-                        now_ts = time()
-
-                        # Departure window guard — prevents adsb.lol from matching an
-                        # earlier same-day leg (e.g. X→Y) that shares the callsign.
-                        # If we have a scheduled departure time, don't poll adsb at all
-                        # until 30 min before that time. By then the earlier leg will
-                        # have landed and only the correct leg will be visible.
-                        # If no scheduled_departure was saved (blind "save anyway" track),
-                        # poll immediately — we have no timing info to gate on.
-                        # If the flight was already airborne when the user saved it
-                        # (tracked_airborne), the matched leg IS the live one — poll now,
-                        # even if its scheduled departure looks far off (reused flight
-                        # number / wrong-leg schedule). Otherwise it would never display.
-                        if (tracked_sched_dep is not None and not self._tracked_was_live
-                                and not tracked_airborne):
-                            mins_to_dep = (tracked_sched_dep - now_ts) / 60
-                            within_dep_window = mins_to_dep <= 30
-                        else:
-                            within_dep_window = True  # airborne at save, already live, or no sched dep known
-
-                        if not within_dep_window:
-                            # Too early to poll — log countdown and skip adsb entirely
-                            mins_to_dep = (tracked_sched_dep - now_ts) / 60
-                            print(f"[Tracked] {tracked_callsign} departs in {mins_to_dep:.0f} min — not polling adsb yet")
-                            # Leave tracked_data as None so the display shows nothing
-                        else:
-                            # Step 1: Poll adsb.lol for live position (free, every grab cycle)
-                            os_state = self._opensky.find_callsign(tracked_callsign)
-
-                            if os_state:
-                                just_became_live = not self._tracked_was_live
-                                self._tracked_was_live   = True
-                                self._tracked_miss_count = 0
-
-                                # Step 2: On first airborne sighting, seed route cache from the
-                                # cached_route saved at search time (zero extra API calls).
-                                # Then do exactly one API refresh (call 2 of 2) to get the
-                                # confirmed actual departure time and updated ETA from the source.
-                                if just_became_live:
-                                    if tracked_cached_route and tracked_callsign:
-                                        self._tracked_route_cached   = tracked_cached_route
-                                        self._tracked_route_callsign = tracked_callsign
-                                        print(f"[Tracked] {tracked_callsign} airborne — seeded route from saved data, fetching API refresh")
-                                    # Always do one API call on first airborne to get confirmed times
-                                    route = self._fr24.get_tracked_flight(tracked_callsign)
-                                    if route:
-                                        _r_dest_lat = route.get("dest_lat") or route.get("destination_latitude")
-                                        _r_dest_lon = route.get("dest_lon") or route.get("destination_longitude")
-                                        _r_orig_lat = route.get("origin_latitude") or route.get("orig_lat")
-                                        _r_orig_lon = route.get("origin_longitude") or route.get("orig_lon")
-                                        _plane_lat  = os_state["latitude"]
-                                        _plane_lon  = os_state["longitude"]
-                                        _plausible  = True
-                                        if _r_orig_lat and _r_orig_lon and _r_dest_lat and _r_dest_lon:
-                                            def _nm(la1, lo1, la2, lo2):
-                                                import math as _m
-                                                la1,lo1,la2,lo2 = map(_m.radians,(la1,lo1,la2,lo2))
-                                                a = _m.sin((la2-la1)/2)**2 + _m.cos(la1)*_m.cos(la2)*_m.sin((lo2-lo1)/2)**2
-                                                return 3440.07 * 2 * _m.atan2(_m.sqrt(a), _m.sqrt(1-a))
-                                            _total = _nm(_r_orig_lat, _r_orig_lon, _r_dest_lat, _r_dest_lon)
-                                            _to_o  = _nm(_plane_lat, _plane_lon, _r_orig_lat, _r_orig_lon)
-                                            _to_d  = _nm(_plane_lat, _plane_lon, _r_dest_lat, _r_dest_lon)
-                                            if (_to_o + _to_d) > _total * 1.25:
-                                                _plausible = False
-                                                print(f"[Tracked] API refresh route {route.get('origin')}-{route.get('destination')} "
-                                                      f"rejected — doesn't fit position, keeping saved route")
-                                        else:
-                                            print(f"[Tracked] No origin coords in API refresh for "
-                                                  f"{route.get('origin')}-{route.get('destination')} — accepting")
-                                        if _plausible:
-                                            # Preserve time fields from saved cache if API returns None
-                                            for _tf in ("time_scheduled_departure", "time_scheduled_arrival",
-                                                        "time_real_departure", "time_estimated_arrival"):
-                                                if route.get(_tf) is None and tracked_cached_route.get(_tf) is not None:
-                                                    route[_tf] = tracked_cached_route[_tf]
-                                            self._tracked_route_cached   = route
-                                            self._tracked_route_callsign = tracked_callsign
-                                            print(f"[Tracked] Route confirmed by API: "
-                                                  f"{route.get('origin')}-{route.get('destination')}")
-                                    else:
-                                        print(f"[Tracked] API refresh returned nothing — using saved route data")
-
-                                # After first airborne, route cache is locked until landing/clear
-
-                                # Step 3: Build tracked_data from OpenSky position + cached route
-                                route_info = self._tracked_route_cached or {}
-                                tracked_data = {
-                                    "callsign":      tracked_callsign,
-                                    "number":        tracked_callsign,
-                                    "airline_name":  route_info.get("airline_name", "") or route_info.get("airline", ""),
-                                    "is_live":       True,
-                                    "origin":        route_info.get("origin", ""),
-                                    "destination":   route_info.get("destination", ""),
-                                    "dest_lat":      route_info.get("destination_latitude") or route_info.get("dest_lat"),
-                                    "dest_lon":      route_info.get("destination_longitude") or route_info.get("dest_lon"),
-                                    "aircraft_type": route_info.get("aircraft_type", "") or route_info.get("plane", ""),
-                                    # Live position from OpenSky (free, updates every 30s)
-                                    "altitude":      os_state["altitude"],
-                                    "ground_speed":  os_state["ground_speed"],
-                                    "heading":       os_state["heading"],
-                                    "vertical_speed": os_state.get("vertical_speed", 0),
-                                    "latitude":      os_state["latitude"],
-                                    "longitude":     os_state["longitude"],
-                                    "time_scheduled_departure": route_info.get("time_scheduled_departure"),
-                                    "time_scheduled_arrival":   route_info.get("time_scheduled_arrival"),
-                                    "time_real_departure":      route_info.get("time_real_departure"),
-                                    "time_estimated_arrival":   route_info.get("time_estimated_arrival"),
-                                }
-                                # Calculate distance remaining and ETA from live position
-                                dest_lat   = route_info.get("destination_latitude") or route_info.get("dest_lat")
-                                dest_lon   = route_info.get("destination_longitude") or route_info.get("dest_lon")
-                                origin_lat = route_info.get("origin_latitude") or route_info.get("origin_lat")
-                                origin_lon = route_info.get("origin_longitude") or route_info.get("origin_lon")
-                                speed_kts  = os_state.get("ground_speed", 0)
-                                if dest_lat and dest_lon and speed_kts > 50:
-                                    import math as _math
-                                    lat1,lon1 = _math.radians(os_state["latitude"]), _math.radians(os_state["longitude"])
-                                    lat2,lon2 = _math.radians(dest_lat), _math.radians(dest_lon)
-                                    dlat,dlon = lat2-lat1, lon2-lon1
-                                    a = _math.sin(dlat/2)**2 + _math.cos(lat1)*_math.cos(lat2)*_math.sin(dlon/2)**2
-                                    dist_nm = 3440.07 * 2 * _math.atan2(_math.sqrt(a), _math.sqrt(1-a))
-                                    hours_remaining = calculate_eta(
-                                        dist_nm,
-                                        speed_kts,
-                                        os_state.get("altitude", 0),
-                                        os_state.get("vertical_speed", 0),
-                                    )
-                                    from time import time as _time
-                                    eta_ts = _time() + hours_remaining * 3600
-                                    tracked_data["time_estimated_arrival"]   = eta_ts
-                                    try:
-                                        from config import DISTANCE_UNITS as _DU
-                                    except Exception:
-                                        _DU = "imperial"
-                                    dist_display = dist_nm if _DU == "nautical" else (dist_nm * 1.15078 if _DU == "imperial" else dist_nm * 1.852)
-                                    tracked_data["distance_destination"] = dist_display
-                                    tracked_data["dist_remaining"]       = dist_display
-
-                                    # Format time remaining as "H:MM"
-                                    total_mins = int(hours_remaining * 60)
-                                    hrs  = total_mins // 60
-                                    mins = total_mins % 60
-                                    tracked_data["time_remaining"] = f"{hrs}:{mins:02d}" if hrs else f"{mins}m"
-
-                                    # total_distance — origin to dest great circle
-                                    if origin_lat and origin_lon:
-                                        lat1o,lon1o = _math.radians(origin_lat), _math.radians(origin_lon)
-                                        ao = _math.sin((lat2-lat1o)/2)**2 + _math.cos(lat1o)*_math.cos(lat2)*_math.sin((lon2-lon1o)/2)**2
-                                        total_nm = 3440.07 * 2 * _math.atan2(_math.sqrt(ao), _math.sqrt(1-ao))
-                                        tracked_data["total_distance"] = total_nm if _DU == "nautical" else (total_nm * 1.15078 if _DU == "imperial" else total_nm * 1.852)
-                                    else:
-                                        origin_code = route_info.get("origin", "")
-                                        if origin_code:
-                                            try:
-                                                from utilities.airports import get_airport_coords as _gac
-                                                oc = _gac(origin_code)
-                                                if oc:
-                                                    lat1o,lon1o = _math.radians(oc["lat"]), _math.radians(oc["lon"])
-                                                    ao = _math.sin((lat2-lat1o)/2)**2 + _math.cos(lat1o)*_math.cos(lat2)*_math.sin((lon2-lon1o)/2)**2
-                                                    total_nm = 3440.07 * 2 * _math.atan2(_math.sqrt(ao), _math.sqrt(1-ao))
-                                                    tracked_data["total_distance"] = total_nm if _DU == "nautical" else (total_nm * 1.15078 if _DU == "imperial" else total_nm * 1.852)
-                                            except Exception:
-                                                pass
-                                self._tracked_last_eta  = tracked_data.get("time_estimated_arrival")
-                                self._tracked_last_data = tracked_data
-
+                            self._tracked_route_refreshed = False
+                            self._tracked_first_airborne_ts = None
+                            cached = tracked_file.get("cached_route")
+                            if cached and cached.get("origin"):
+                                self._tracked_route_cached   = cached
+                                self._tracked_route_callsign = tracked_callsign
+                                logger.info(f"[Tracked] Pre-cached route: {cached.get('origin')}→{cached.get('destination')}")
                             else:
-                                # OpenSky didn't find the flight
-                                if self._tracked_was_live:
-                                    # Was airborne before — apply stale/miss logic
-                                    eta = self._tracked_last_eta
-                                    if eta is not None:
-                                        mins_since_eta = (now_ts - eta) / 60
-                                        if mins_since_eta > 0:
-                                            self._tracked_miss_count += 1
-                                            if self._tracked_miss_count >= self._TRACKED_MISS_THRESHOLD:
-                                                self._do_auto_wipe()
-                                            elif self._tracked_last_data:
-                                                tracked_data = estimate_stale_data(self._tracked_last_data)
-                                        else:
-                                            self._tracked_miss_count = 0
-                                            if self._tracked_last_data:
-                                                tracked_data = estimate_stale_data(self._tracked_last_data)
-                                    else:
+                                self._tracked_route_cached = None
+
+                        # ── Polling window: don't poll adsb until 30min before scheduled dep ──
+                        sched_dep  = tracked_file.get("scheduled_departure")
+                        now_ts     = time()
+
+                        if sched_dep and not self._tracked_was_live:
+                            secs_until_dep = sched_dep - now_ts
+                            if secs_until_dep > TRACKED_POLL_WINDOW_SECS:
+                                # Too early — display shows forecast normally, skip adsb poll.
+                                # Publish empty tracked + fresh overhead so slaves stay in sync.
+                                try:
+                                    current_file = os.path.join(BASE_DIR, "current_overhead.json")
+                                    with open(current_file, "w", encoding="utf-8") as f:
+                                        json.dump(overhead_data, f)
+                                except Exception as e:
+                                    logger.error(f"Failed to write current_overhead.json: {e}")
+                                _write_current_tracked(None)
+                                with self._lock:
+                                    self._data         = overhead_data
+                                    self._tracked_data = None
+                                    self._new_data     = True
+                                    self._processing   = False
+                                return
+
+                        # Live position from the ADS-B feed. It also supplies ground
+                        # returns, so after landing it tracks the flight to the gate.
+                        os_state = self._opensky.find_callsign(tracked_callsign)
+                        pos_source = PRIMARY_NAME
+                        # If not yet seen airborne, ignore ground returns (pre-departure)
+                        if os_state and os_state.get("on_ground") and not self._tracked_was_live:
+                            os_state = None
+
+                        if os_state and pos_source != self._tracked_pos_source:
+                            logger.info(f"[Tracked] {tracked_callsign} position source → {pos_source}")
+                            self._tracked_pos_source = pos_source
+
+                        if os_state:
+                            if not self._tracked_was_live:
+                                self._tracked_first_airborne_ts = time()
+                            self._tracked_was_live   = True
+                            self._tracked_miss_count = 0
+                            icao24 = os_state.get("icao24", "")
+
+                            aircraft = self._aircraft_cache.get(icao24)
+                            if aircraft is None:
+                                aircraft = get_aircraft_info(icao24) if icao24 else {}
+                                self._remember_aircraft(icao24, aircraft)
+                            else:
+                                self._aircraft_cache.move_to_end(icao24)  # LRU touch on hit
+                            # No icao24 match — fall back to the type/reg the feed sent
+                            if not aircraft and os_state.get("aircraft_type"):
+                                aircraft = {"icao_type":    os_state["aircraft_type"],
+                                            "registration": os_state.get("registration", "")}
+
+                            # On first confirmed airborne: do one live route refresh 2 minutes
+                            # after first seen airborne — gives the route APIs time to
+                            # reflect the actual departure.
+                            airborne_secs = (
+                                (time() - self._tracked_first_airborne_ts)
+                                if self._tracked_first_airborne_ts else 0
+                            )
+                            needs_route = (
+                                airborne_secs >= 120
+                                and not os_state.get("on_ground", False)
+                                and (
+                                    self._tracked_route_callsign != tracked_callsign
+                                    or not self._tracked_route_cached
+                                    or not self._tracked_route_refreshed
+                                )
+                            )
+                            if needs_route:
+                                logger.info(f"[Tracked] {datetime.now().strftime('%H:%M:%S')} — firing ping 2 (route refresh)")
+                                # Route refresh via the configured source cascade
+                                live_route = self._routes.get_tracked_route(tracked_callsign)
+
+                                if live_route:
+                                    self._tracked_route_cached    = live_route
+                                    self._tracked_route_callsign  = tracked_callsign
+                                    self._tracked_route_refreshed = True
+                                    logger.info(f"[Tracked] Route refreshed: {live_route.get('origin')}→{live_route.get('destination')}")
+
+                            route_info = self._tracked_route_cached or {}
+                            dest_lat   = route_info.get("destination_latitude")
+                            dest_lon   = route_info.get("destination_longitude")
+
+                            # AirLabs tracked doesn't return origin/dest coords — look them up
+                            if not dest_lat or not dest_lon:
+                                dest_code = route_info.get("destination", "")
+                                if dest_code and dest_code != "?":
+                                    from utilities.airports import get_airport_coords as _gac
+                                    _dc = _gac(dest_code)
+                                    dest_lat = _dc.get("lat")
+                                    dest_lon = _dc.get("lon")
+
+                            origin_lat_ri = route_info.get("origin_latitude")
+                            origin_lon_ri = route_info.get("origin_longitude")
+                            if not origin_lat_ri or not origin_lon_ri:
+                                origin_code = route_info.get("origin", "")
+                                if origin_code and origin_code != "?":
+                                    from utilities.airports import get_airport_coords as _gac
+                                    _oc = _gac(origin_code)
+                                    origin_lat_ri = _oc.get("lat")
+                                    origin_lon_ri = _oc.get("lon")
+
+                            tracked_data = {
+                                "callsign":       tracked_callsign,
+                                "number":         tracked_callsign,
+                                "airline_name":   resolve_airline(aircraft, route_info, tracked_callsign),
+                                "aircraft_type":  aircraft.get("icao_type", ""),
+                                "plane":          aircraft.get("icao_type", ""),
+                                "registration":   aircraft.get("registration", ""),
+                                "owner_icao":     tracked_callsign[:3] if len(tracked_callsign) >= 3 else "",
+                                "is_live":        True,
+                                "origin":         route_info.get("origin", ""),
+                                "destination":    route_info.get("destination", ""),
+                                "dest_lat":       dest_lat,
+                                "dest_lon":       dest_lon,
+                                "origin_lat":     origin_lat_ri,
+                                "origin_lon":     origin_lon_ri,
+                                "time_scheduled_departure": route_info.get("time_scheduled_departure"),
+                                "time_scheduled_arrival":   route_info.get("time_scheduled_arrival"),
+                                "time_real_departure":      route_info.get("time_real_departure"),
+                                "time_estimated_arrival":   route_info.get("time_estimated_arrival"),
+                                "altitude":       os_state.get("altitude", 0),
+                                "ground_speed":   os_state.get("ground_speed", 0),
+                                "heading":        os_state.get("heading", 0),
+                                "vertical_speed": os_state.get("vertical_speed", 0),
+                                "latitude":       os_state["latitude"],
+                                "longitude":      os_state["longitude"],
+                                "on_ground":      os_state.get("on_ground", False),
+                                "last_seen_ts":   time(),
+                                "position_source": pos_source,
+                            }
+
+                            # Seed dist/ETA from the last known good sample so a
+                            # momentary low-speed or coverage-edge record (which
+                            # can't recompute ETA below, since that needs gs>50)
+                            # holds progress steady instead of snapping to 0% or
+                            # 100%. The gs>50 block overwrites these with fresh
+                            # values whenever a good sample is available. Also
+                            # keeps progress pinned once the flight is on ground.
+                            if self._tracked_last_data:
+                                for k in ("dist_remaining", "total_distance", "distance_destination", "time_remaining"):
+                                    if k in self._tracked_last_data:
+                                        tracked_data[k] = self._tracked_last_data[k]
+
+                            # ETA / distance remaining
+                            if dest_lat and dest_lon and os_state.get("ground_speed", 0) > 50:
+                                import math as _math
+                                lat1 = _math.radians(os_state["latitude"])
+                                lon1 = _math.radians(os_state["longitude"])
+                                lat2 = _math.radians(dest_lat)
+                                lon2 = _math.radians(dest_lon)
+                                dlat, dlon = lat2 - lat1, lon2 - lon1
+                                a = _math.sin(dlat/2)**2 + _math.cos(lat1)*_math.cos(lat2)*_math.sin(dlon/2)**2
+                                dist_nm = 3440.07 * 2 * _math.atan2(_math.sqrt(a), _math.sqrt(1-a))
+                                hours_remaining = calculate_eta(
+                                    dist_nm,
+                                    os_state["ground_speed"],
+                                    os_state.get("altitude", 0),
+                                    os_state.get("vertical_speed", 0),
+                                )
+                                from time import time as _time
+                                eta_ts = _time() + hours_remaining * 3600
+                                tracked_data["time_estimated_arrival"] = eta_ts
+                                # Do NOT overwrite time_scheduled_arrival — it must stay fixed
+                                # so the delay calculation in journey.py reflects actual lateness
+                                try:
+                                    from config import DISTANCE_UNITS as _DU
+                                except Exception:
+                                    _DU = "imperial"
+                                dist_display = dist_nm if _DU == "nautical" else (dist_nm * 1.15078 if _DU == "imperial" else dist_nm * 1.852)
+                                tracked_data["dist_remaining"]        = dist_display
+                                tracked_data["distance_destination"]  = dist_display
+                                total_mins = int(hours_remaining * 60)
+                                hrs  = total_mins // 60
+                                mins = total_mins % 60
+                                tracked_data["time_remaining"] = f"{hrs}:{mins:02d}" if hrs else f"{mins}m"
+
+                                if dest_lat and dest_lon and origin_lat_ri and origin_lon_ri:
+                                    origin_lat = origin_lat_ri
+                                    origin_lon = origin_lon_ri
+                                    lat1o = _math.radians(origin_lat)
+                                    lon1o = _math.radians(origin_lon)
+                                    ao = (_math.sin((lat2-lat1o)/2)**2
+                                          + _math.cos(lat1o)*_math.cos(lat2)*_math.sin((lon2-lon1o)/2)**2)
+                                    total_nm = 3440.07 * 2 * _math.atan2(_math.sqrt(ao), _math.sqrt(1-ao))
+                                    tracked_data["total_distance"] = total_nm if _DU == "nautical" else (total_nm * 1.15078 if _DU == "imperial" else total_nm * 1.852)
+
+                            if os_state.get("stale"):
+                                # Anchor on when the position was actually seen,
+                                # then project forward — shown as estimated, not live
+                                tracked_data["last_seen_ts"] = os_state["position_ts"]
+                                self._tracked_last_data = tracked_data
+                                tracked_data = estimate_stale_data(tracked_data)
+                            else:
+                                self._tracked_last_data = tracked_data
+                            self._tracked_last_eta = tracked_data.get("time_estimated_arrival")
+
+                        else:
+                            # OpenSky didn't find it — stale handling
+                            if self._tracked_was_live:
+                                now_ts = time()
+                                eta    = self._tracked_last_eta
+                                if eta is not None:
+                                    mins_since_eta = (now_ts - eta) / 60
+                                    if mins_since_eta > 0:
                                         self._tracked_miss_count += 1
                                         if self._tracked_miss_count >= self._TRACKED_MISS_THRESHOLD:
                                             self._do_auto_wipe()
                                         elif self._tracked_last_data:
                                             tracked_data = estimate_stale_data(self._tracked_last_data)
-                                # else: within window but not yet airborne — keep waiting
+                                    else:
+                                        self._tracked_miss_count = 0
+                                        if self._tracked_last_data:
+                                            tracked_data = estimate_stale_data(self._tracked_last_data)
+                                else:
+                                    self._tracked_miss_count += 1
+                                    if self._tracked_miss_count >= self._TRACKED_MISS_THRESHOLD:
+                                        self._do_auto_wipe()
+                                    elif self._tracked_last_data:
+                                        tracked_data = estimate_stale_data(self._tracked_last_data)
 
-                    # Write current overhead for slave trackers
+                    # Multi-leg trips: tell the scenes which leg this is (e.g. 1/2)
+                    if tracked_data:
+                        legs = (tracked_file.get("leg") or 1) + len(tracked_file.get("queue") or [])
+                        if legs > 1:
+                            tracked_data["leg"]  = tracked_file.get("leg") or 1
+                            tracked_data["legs"] = legs
+                        else:
+                            tracked_data.pop("leg", None)
+                            tracked_data.pop("legs", None)
+
+                    # Finalize
                     try:
                         current_file = os.path.join(BASE_DIR, "current_overhead.json")
                         with open(current_file, "w", encoding="utf-8") as f:
                             json.dump(overhead_data, f)
                     except Exception as e:
-                        print(f"Failed to write current_overhead.json: {e}")
+                        logger.error(f"Failed to write current_overhead.json: {e}")
 
-                    # Write live tracked data for slave trackers
-                    try:
-                        tracked_live_file = os.path.join(BASE_DIR, "tracked_live.json")
-                        with open(tracked_live_file, "w", encoding="utf-8") as f:
-                            json.dump(tracked_data if tracked_data else {}, f)
-                    except Exception as e:
-                        print(f"Failed to write tracked_live.json: {e}")
-
-                    # Print API usage tally once per cycle
-                    try:
-                        from utilities.routelookup import _print_tally
-                        _print_tally()
-                    except Exception:
-                        pass
+                    # Publish the live tracked flight so slave trackers can show it.
+                    # tracked_flight.json only holds the *set* callsign/route; this
+                    # file carries the live position/altitude/ETA that /tracked/json/live serves.
+                    _write_current_tracked(tracked_data)
 
                     with self._lock:
                         self._data         = overhead_data
                         self._tracked_data = tracked_data
                         self._new_data     = True
                         self._processing   = False
-                        self._fetch_ok     = True
 
-                except (ConnectionError, NewConnectionError, MaxRetryError):
+                except (ConnectionError, NewConnectionError, MaxRetryError) as e:
+                    logger.error(f"Data grab failed — connection error: {e}")
                     with self._lock:
-                        self._fetch_ok   = False
+                        self._fr24_ok    = False
                         self._new_data   = False
                         self._processing = False
+                except Exception:
+                    # Without this, an unexpected error leaves _processing stuck
+                    # True and the display never fetches again until restart
+                    logger.exception("Data grab failed — unexpected error")
+                    with self._lock:
+                        self._new_data   = False
+                        self._processing = False
+            # -----------------------
+
+            def _maybe_advance_leg(self, tracked_file):
+                """Move on to the next queued leg early when it's about to depart
+                and the current leg isn't in the air — e.g. leg 1 is parked at the
+                gate with its transponder still on, or was never picked up at all.
+                A current leg that's still airborne keeps priority until it lands."""
+                queue = tracked_file.get("queue") or []
+                if not queue:
+                    return tracked_file
+                if not tracked_file.get("callsign"):
+                    # Current leg was removed — promote the next one
+                    return self._advance_leg()
+                next_dep = queue[0].get("scheduled_departure")
+                if not next_dep or time() < next_dep - TRACKED_POLL_WINDOW_SECS:
+                    return tracked_file
+                last = self._tracked_last_data
+                airborne = (self._tracked_was_live and last
+                            and not last.get("on_ground")
+                            and tracked_leg_key(tracked_file) == self._tracked_last_key)
+                if airborne:
+                    return tracked_file
+                return self._advance_leg()
+
+            def _advance_leg(self):
+                try:
+                    new_file = advance_tracked_queue()
+                except Exception as e:
+                    logger.error(f"Failed to advance tracked queue: {e}")
+                    new_file = {"callsign": ""}
+                self._reset_tracked_state()
+                return new_file
 
             def _do_auto_wipe(self):
                 try:
-                    with open(TRACKED_FILE, "w", encoding="utf-8") as f:
-                        json.dump({"callsign": ""}, f)
-                    print("Tracked flight ended — auto-cleared.")
+                    new_file = advance_tracked_queue()
+                    if new_file.get("callsign"):
+                        logger.info("Tracked leg ended — moved to next leg.")
+                    else:
+                        logger.info("Tracked flight ended — auto-cleared.")
                 except Exception as e:
-                    print(f"Failed to auto-clear tracked flight: {e}")
-                self._tracked_was_live      = False
-                self._tracked_miss_count    = 0
-                self._tracked_last_eta      = None
-                self._tracked_last_data     = None
-                self._tracked_last_callsign = ""
-                self._tracked_just_airborne = False
+                    logger.error(f"Failed to auto-clear tracked flight: {e}")
+                self._reset_tracked_state()
+
+            def _reset_tracked_state(self):
+                self._tracked_was_live        = False
+                self._tracked_miss_count      = 0
+                self._tracked_last_eta        = None
+                self._tracked_last_data       = None
+                self._tracked_last_callsign   = ""
+                self._tracked_last_key        = ""
+                self._tracked_pos_source      = ""
+                self._tracked_route_refreshed = False
+                self._tracked_first_airborne_ts = None
 
             @property
             def new_data(self):
@@ -806,9 +1081,14 @@ else:
                 return len(self._data) == 0
 
             @property
-            def fetch_ok(self):
-                return self._fetch_ok
+            def fr24_ok(self):
+                # Updated to use internal ok status from the patched RouteClient
+                return self._routes.ok
 
             @property
             def last_source(self):
-                return self._fr24._last_source
+                return self._routes.last_source
+            @property
+            def last_position_source(self):
+                from utilities.opensky import PRIMARY_NAME
+                return getattr(self._opensky, "last_source", PRIMARY_NAME)

@@ -159,7 +159,7 @@ def _fetch():
             json.dump({"ts": time.time(), "data": data}, f)
 
         airports = {d["arpt"] for d in data}
-        logger.info(f"[AirportStatus] Fetched FAA status: {len(data)} items ({', '.join(sorted(airports)) or 'none'})")
+        logger.debug(f"[AirportStatus] Fetched FAA status: {len(data)} items ({', '.join(sorted(airports)) or 'none'})")
         return data
 
     except Exception as e:

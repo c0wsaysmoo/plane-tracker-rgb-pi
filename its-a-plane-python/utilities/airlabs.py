@@ -32,7 +32,9 @@ except (ImportError, ModuleNotFoundError, NameError):
 BASE_DIR      = os.path.dirname(os.path.dirname(__file__))
 USAGE_FILE    = os.path.join(BASE_DIR, "airlabs_usage.json")
 MONTHLY_LIMIT = 1000
-TOTAL_LIMIT   = len(AIRLABS_API_KEYS) * 1050
+# Must match the 1000-calls-per-key stride in get_current_key — a larger
+# limit lets is_available() pass while get_current_key() returns None
+TOTAL_LIMIT   = len(AIRLABS_API_KEYS) * MONTHLY_LIMIT
 BASE_URL      = "https://airlabs.co/api/v9"
 
 from utilities.airports import get_airport_coords as _airport_coords
@@ -153,12 +155,12 @@ def get_flight_details(callsign):
             params={"flight_icao": callsign, "api_key": get_current_key()},
             timeout=10,
         )
+        _increment_usage()
         if r.status_code != 200:
             return {}
         data = r.json().get("response") or {}
         if not data:
             return {}
-        _increment_usage()
 
         origin_iata = data.get("dep_iata", "")
         dest_iata   = data.get("arr_iata", "")
@@ -197,7 +199,7 @@ def get_flight_details(callsign):
             "time_scheduled_departure": data.get("dep_time_ts") or _to_unix(data.get("dep_time")),
             "time_scheduled_arrival":   data.get("arr_time_ts") or _to_unix(data.get("arr_time")),
             "time_real_departure":      data.get("dep_actual_ts") or data.get("dep_estimated_ts") or _to_unix(data.get("dep_actual")),
-            "time_estimated_arrival":   data.get("arr_estimated_ts") or data.get("arr_actual_ts") or _to_unix(data.get("arr_estimated")),
+            "time_estimated_arrival":   data.get("arr_estimated_ts") or data.get("arr_actual_ts") or _to_unix(data.get("arr_estimated")) or data.get("arr_time_ts"),
         }
 
         return result
@@ -221,6 +223,7 @@ def get_tracked_flight(callsign):
             params={"flight_icao": callsign, "api_key": get_current_key()},
             timeout=10,
         )
+        _increment_usage()
         if r.status_code != 200:
             return None
 
@@ -228,11 +231,14 @@ def get_tracked_flight(callsign):
         if not data:
             return None
 
-        _increment_usage()
-
         lat = data.get("lat")
         lon = data.get("lng")
         has_position = lat is not None and lon is not None
+        # AirLabs reports the AIRCRAFT's live position even while it's still
+        # flying an earlier leg, so a position alone doesn't mean this flight
+        # has departed — go by its status when AirLabs gives one.
+        status = (data.get("status") or "").lower()
+        is_live = status == "en-route" if status else has_position
 
         cs_iata      = data.get("cs_airline_iata")
         airline_iata = cs_iata or data.get("airline_iata", "")
@@ -247,7 +253,7 @@ def get_tracked_flight(callsign):
             "callsign":      callsign,
             "number":        callsign,
             "airline_name":  airline_name,
-            "is_live":       has_position,
+            "is_live":       is_live,
             "origin":        origin_iata,
             "destination":   dest_iata,
             "dest_lat":      dest_coords.get("lat"),

@@ -62,7 +62,7 @@ def _download_parks():
                     "api_key": NPS_API_KEY,
                     "limit":   limit,
                     "start":   start,
-                    "fields":  "id",   # minimal fields — we only need name + coords
+                    "fields":  "id",   
                 },
                 timeout=15,
             )
@@ -142,6 +142,16 @@ def get_nearest_park(latitude, longitude):
     return {"name": best_name, "distance_km": best_dist}
 
 
+def refresh():
+    """Force re-download of park data."""
+    global _db, _loaded
+    with _lock:
+        _loaded = False
+        if os.path.exists(CACHE_FILE):
+            os.remove(CACHE_FILE)
+    _load()
+
+
 def get_nearby_parks(latitude, longitude, radius_km):
     """
     Return all NPS parks within radius_km, sorted nearest first.
@@ -159,13 +169,3 @@ def get_nearby_parks(latitude, longitude, radius_km):
 
     results.sort(key=lambda x: x["distance_km"])
     return results
-
-
-def refresh():
-    """Force re-download of park data."""
-    global _db, _loaded
-    with _lock:
-        _loaded = False
-        if os.path.exists(CACHE_FILE):
-            os.remove(CACHE_FILE)
-    _load()

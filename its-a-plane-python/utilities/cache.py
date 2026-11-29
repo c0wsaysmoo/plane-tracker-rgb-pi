@@ -14,10 +14,18 @@ logger = logging.getLogger(__name__)
 
 
 class TTLCache:
-    def __init__(self, default_ttl: float = 3600.0):
+    """Expiring key/value cache.
+
+    Expired entries are dropped when read, and also swept on every set() once
+    the cache passes max_size. Without that sweep, keys that are never read
+    again (FR24 flight ids, say) would stay in memory forever.
+    """
+
+    def __init__(self, default_ttl: float = 3600.0, max_size: int = 500):
         self._store: dict = {}
         self._lock = threading.Lock()
         self._default_ttl = default_ttl
+        self._max_size = max_size
 
     @property
     def default_ttl(self): return self._default_ttl
@@ -34,8 +42,15 @@ class TTLCache:
 
     def set(self, key: str, value: Any, ttl: Optional[float] = None) -> None:
         ttl = ttl if ttl is not None else self._default_ttl
+        now = time.time()
         with self._lock:
-            self._store[key] = (value, time.time() + ttl)
+            self._store[key] = (value, now + ttl)
+            if len(self._store) > self._max_size:
+                for k in [k for k, (_, exp) in self._store.items() if now > exp]:
+                    del self._store[k]
+                # Still over: drop whatever expires soonest
+                while len(self._store) > self._max_size:
+                    del self._store[min(self._store, key=lambda k: self._store[k][1])]
 
     def has(self, key: str) -> bool: return self.get(key) is not None
     def invalidate(self, key: str) -> None:
@@ -59,10 +74,12 @@ class FR24Cache:
     FEED_TTL            = 90.0
     FLIGHT_DETAIL_TTL   = 1800.0
     FEED_POLL_INTERVAL  = 90.0
+    FEED_MAX            = 20
+    FLIGHT_DETAIL_MAX   = 200
 
     def __init__(self):
-        self._feed_cache   = TTLCache(default_ttl=self.FEED_TTL)
-        self._detail_cache = TTLCache(default_ttl=self.FLIGHT_DETAIL_TTL)
+        self._feed_cache   = TTLCache(default_ttl=self.FEED_TTL, max_size=self.FEED_MAX)
+        self._detail_cache = TTLCache(default_ttl=self.FLIGHT_DETAIL_TTL, max_size=self.FLIGHT_DETAIL_MAX)
         self._per_key_last_poll: dict = {}
         self._per_key_lock = threading.Lock()
 

@@ -97,15 +97,32 @@ _COUNTRY_NAMES = {
 }
 
 
+def _trim_to_len(name, max_len=MAX_NAME_LEN):
+    """Shorten name to at most max_len characters.
+
+    Breaks on the last space, comma or hyphen inside the limit so words stay
+    whole ("Mercier-Hochelaga-Maisonneuve" -> "Mercier-Hochelaga",
+    "Dubai International Financial ..." -> "Dubai International"). Falls back to
+    a hard slice when there is no such boundary, and always strips trailing
+    separators so a name that breaks after a comma or dash doesn't keep it.
+    """
+    stripped = name.strip()
+    if len(stripped) <= max_len:
+        return stripped
+    head = stripped[:max_len]
+    cut = max(head.rfind(" "), head.rfind(","), head.rfind("-"))
+    if cut > 0:
+        head = head[:cut]
+    return head.rstrip(" ,–-")
+
+
 def _country_name(country_code):
     if not country_code:
         return None
     name = _COUNTRY_NAMES.get(country_code.lower())
     if not name:
         return None
-    if len(name) <= MAX_NAME_LEN:
-        return name
-    return name[:MAX_NAME_LEN].rstrip()
+    return _trim_to_len(name)
 
 
 # ---------------------------------------------------------------------------
@@ -115,12 +132,14 @@ def _country_name(country_code):
 
 _OCEAN_REGIONS = [
     # Seas and gulfs (more specific, checked first)
-    ("Caribbean Sea",       (8,  26, -87, -59)),
+    ("Caribbean Sea",       (8,  26, -84, -59)),
     ("Gulf of Mexico",      (18, 31, -98, -80)),
+    ("Bay of Biscay",       (43, 48, -10,  -1)),
     ("Mediterranean Sea",   (30, 47,  -6,  37)),
     ("North Sea",           (51, 62,  -4,  13)),
     ("Baltic Sea",          (53, 66,  10,  30)),
     ("Black Sea",           (41, 47,  28,  42)),
+    ("Caspian Sea",         (36, 47,  46,  55)),
     ("Red Sea",             (12, 30,  32,  44)),
     ("Persian Gulf",        (22, 30,  47,  57)),
     ("Arabian Sea",         (5,  26,  52,  78)),
@@ -148,23 +167,55 @@ _OCEAN_REGIONS = [
 
 
 def _get_ocean_name(lat, lon):
+    """Named sea/gulf lookup. Deliberately partial — returns None off-box."""
     for name, (lat_min, lat_max, lon_min, lon_max) in _OCEAN_REGIONS:
         if lat_min <= lat <= lat_max and lon_min <= lon <= lon_max:
             return name
     return None
 
 
+def _ocean_basin(lat, lon):
+    """Total basin fallback — names a basin for any coordinate on the globe.
+
+    Used only after _get_ocean_name() finds no specific sea, and only when
+    Nominatim returned no country (step 4), i.e. the point is already
+    established as open water. Unlike the bounding boxes above this tiles the
+    whole globe, so open water is never left unnamed. The Atlantic/Pacific
+    split follows the Americas rather than a single meridian — Panama (~-80)
+    north of the equator, Cape Horn (~-70) south — and the Indian Ocean reaches
+    further east below the equator, around the south of Australia (~147).
+    """
+    if lat >= 66:
+        return "Arctic Ocean"
+    if lat <= -60:
+        return "Southern Ocean"
+    if lat >= 0:
+        if lon <= -80 or lon >= 100:
+            return "North Pacific"
+        if lon <= 20:
+            return "North Atlantic"
+        return "Indian Ocean"
+    if -70 < lon <= 20:
+        return "South Atlantic"
+    if 20 < lon <= 147:
+        return "Indian Ocean"
+    return "South Pacific"
+
+
 # ---------------------------------------------------------------------------
 # Local cities dataset
 # ---------------------------------------------------------------------------
 
-_cities = None
+# cities.json is converted once into cities.sqlite (see geodb.py) and queried
+# from there, instead of keeping ~100k entries (~27 MB) in memory.
+from utilities.geodb import GeoDB, CITIES_DB, ensure_built as _ensure_built
+
+_cities_store = GeoDB(CITIES_DB)
+_cities_ready = None
+_cities_lock  = threading.Lock()
 
 
-def _load_cities():
-    global _cities
-    if _cities is not None:
-        return _cities
+def _cities_json_path():
     for path in (
         os.path.join(os.path.dirname(__file__), "cities.json"),
         os.path.join(os.path.dirname(__file__), "..", "cities.json"),
@@ -172,11 +223,52 @@ def _load_cities():
         "cities.json",
     ):
         if os.path.exists(path):
-            with open(path) as f:
-                _cities = json.load(f)
-            return _cities
-    _cities = []
-    return _cities
+            return os.path.abspath(path)
+    return None
+
+
+def _load_cities():
+    """The cities database, (re)built from cities.json if needed, or None."""
+    global _cities_ready
+    if _cities_ready is None:
+        with _cities_lock:
+            if _cities_ready is None:
+                _cities_ready = _ensure_built("cities", _cities_store, _cities_json_path())
+    return _cities_store if _cities_ready else None
+
+
+def preload():
+    """Build/open the cities database now. Call at startup, before the LED
+    matrix drops root privileges, so the database file can be created."""
+    _load_cities()
+
+
+def _cities_within(lat, lon, max_km):
+    """Rows (name, lat, lon, state, country) that could be within max_km, in
+    file order. A bounding-box query; callers still check the real distance."""
+    store = _load_cities()
+    if store is None:
+        return []
+    delta = max_km / 6371.0                       # angular radius (radians)
+    dlat = math.degrees(delta) * 1.01
+    lat_lo, lat_hi = lat - dlat, lat + dlat
+    sql = "SELECT name, lat, lon, state, country FROM cities WHERE lat BETWEEN ? AND ?"
+    params = [lat_lo, lat_hi]
+    cos_lat = math.cos(math.radians(lat))
+    if lat_lo > -90 and lat_hi < 90 and math.sin(delta) < cos_lat:
+        dlon = math.degrees(math.asin(math.sin(delta) / cos_lat)) * 1.01
+        lon_lo, lon_hi = lon - dlon, lon + dlon
+        if lon_lo < -180:                          # box wraps the antimeridian
+            sql += " AND (lon >= ? OR lon <= ?)"
+            params += [lon_lo + 360, lon_hi]
+        elif lon_hi > 180:
+            sql += " AND (lon >= ? OR lon <= ?)"
+            params += [lon_lo, lon_hi - 360]
+        else:
+            sql += " AND lon BETWEEN ? AND ?"
+            params += [lon_lo, lon_hi]
+    # Otherwise the circle reaches a pole: every longitude is possible
+    return store.query(sql + " ORDER BY rowid", params)
 
 
 def _format_city(name, state, country):
@@ -184,7 +276,7 @@ def _format_city(name, state, country):
         candidate = f"{name}, {state}"
         if len(candidate) <= MAX_NAME_LEN:
             return candidate
-        return name if len(name) <= MAX_NAME_LEN else name[:MAX_NAME_LEN].rstrip()
+        return _trim_to_len(name)
     # All other countries: append 2-letter country code
     candidate = f"{name}, {country}" if country else name
     if len(candidate) <= MAX_NAME_LEN:
@@ -193,17 +285,12 @@ def _format_city(name, state, country):
 
 
 def _nearest_city_local(lat, lon):
-    cities = _load_cities()
+    cities = _cities_within(lat, lon, CITIES_MAX_KM)
     if not cities:
         return None, None
     best_name = None
     best_dist = float("inf")
-    for entry in cities:
-        if len(entry) == 5:
-            name, c_lat, c_lon, state, country = entry
-        else:
-            name, c_lat, c_lon, state = entry
-            country = "US"
+    for name, c_lat, c_lon, state, country in cities:
         dist = _haversine_km(lat, lon, c_lat, c_lon)
         if dist >= best_dist or dist > CITIES_MAX_KM:
             continue
@@ -238,7 +325,7 @@ def _clean_name(name):
             stripped = stripped[: -len(suffix)].rstrip(" ,\u2013-")
             break
     if len(stripped) > MAX_NAME_LEN:
-        return None
+        stripped = _trim_to_len(stripped)
     return stripped or None
 
 
@@ -272,7 +359,7 @@ def _format_with_state(name, state, country_code=""):
         with_state = f"{name}, {state}"
         if len(with_state) <= MAX_NAME_LEN:
             return with_state
-        return name if len(name) <= MAX_NAME_LEN else name[:MAX_NAME_LEN].rstrip()
+        return _trim_to_len(name)
     # All other countries: append country code
     suffix = country_code.upper()
     candidate = f"{name}, {suffix}" if suffix else name
@@ -347,11 +434,10 @@ def _nominatim_fetch(lat, lon):
             if country:
                 cleaned = country
 
-        # Step 4: ocean/sea name from coordinates
+        # Step 4: ocean/sea name from coordinates. Named seas first; the basin
+        # fallback tiles the globe so open water always gets a name.
         if not cleaned:
-            ocean = _get_ocean_name(lat, lon)
-            if ocean:
-                cleaned = ocean
+            cleaned = _get_ocean_name(lat, lon) or _ocean_basin(lat, lon)
 
         if not cleaned:
             with _nom_lock:

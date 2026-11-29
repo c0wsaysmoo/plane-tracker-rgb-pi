@@ -31,6 +31,43 @@ except (ModuleNotFoundError, NameError, ImportError):
 if TEMPERATURE_UNITS not in ("metric", "imperial"):
     TEMPERATURE_UNITS = "metric"
 
+# ─── Persistent file cache ────────────────────────────────────────────────────
+# Defined at module level (not inside the master branch) because the scenes
+# import these names unconditionally — slave mode must be able to import them
+# too, even though a slave's cache files are usually absent.
+_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".cache")
+os.makedirs(_CACHE_DIR, exist_ok=True)
+_TEMP_CACHE_FILE     = os.path.join(_CACHE_DIR, "temperature.json")
+_FORECAST_CACHE_FILE = os.path.join(_CACHE_DIR, "forecast.json")
+_HOURLY_CACHE_FILE   = os.path.join(_CACHE_DIR, "hourly_forecast.json")
+_CACHE_TTL           = 7200  # 2 hours — use file cache if API fails within this window
+
+
+def _load_file_cache(path, units=None):
+    """Load cached data from file. Returns (data, timestamp) or (None, 0).
+    If `units` is provided and doesn't match what's stored, treats cache as a miss
+    so a units change (metric ↔ imperial) always triggers a fresh API call."""
+    try:
+        with open(path, "r") as f:
+            obj = json.load(f)
+        if units is not None and obj.get("units") != units:
+            logging.info(f"Cache units mismatch ({obj.get('units')!r} → {units!r}), invalidating {path}")
+            return None, 0
+        return obj.get("data"), obj.get("ts", 0)
+    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+        return None, 0
+
+
+def _save_file_cache(path, data, units=None):
+    """Save data + timestamp (+ units) to file cache (atomic via rename)."""
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"data": data, "ts": time.time(), "units": units}, f)
+        os.replace(tmp, path)  # atomic on POSIX
+    except (PermissionError, OSError) as e:
+        logging.warning(f"Cannot write cache {path}: {e}")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # SLAVE MODE — poll weather data from the master Pi
@@ -113,14 +150,6 @@ else:
 
     from config import TEMPERATURE_LOCATION
 
-    # ─── Persistent File Cache ────────────────────────────────────────────────
-    _CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".cache")
-    os.makedirs(_CACHE_DIR, exist_ok=True)
-    _TEMP_CACHE_FILE     = os.path.join(_CACHE_DIR, "temperature.json")
-    _FORECAST_CACHE_FILE = os.path.join(_CACHE_DIR, "forecast.json")
-    _HOURLY_CACHE_FILE   = os.path.join(_CACHE_DIR, "hourly_forecast.json")
-    _CACHE_TTL           = 7200  # 2 hours — use file cache if API fails within this window
-
     # ─── Day/Night helpers ────────────────────────────────────────────────────
     def _is_daytime():
         """Return True if current local time is between today's sunrise and sunset."""
@@ -165,30 +194,6 @@ else:
 
     _invalidate_on_units_change()
 
-    def _load_file_cache(path, units=None):
-        """Load cached data from file. Returns (data, timestamp) or (None, 0).
-        If `units` is provided and doesn't match what's stored, treats cache as a miss
-        so a units change (metric ↔ imperial) always triggers a fresh API call."""
-        try:
-            with open(path, "r") as f:
-                obj = json.load(f)
-            if units is not None and obj.get("units") != units:
-                logging.info(f"Cache units mismatch ({obj.get('units')!r} → {units!r}), invalidating {path}")
-                return None, 0
-            return obj.get("data"), obj.get("ts", 0)
-        except (FileNotFoundError, json.JSONDecodeError, KeyError):
-            return None, 0
-
-    def _save_file_cache(path, data, units=None):
-        """Save data + timestamp (+ units) to file cache (atomic via rename)."""
-        try:
-            tmp = path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"data": data, "ts": time.time(), "units": units}, f)
-            os.replace(tmp, path)  # atomic on POSIX
-        except (PermissionError, OSError) as e:
-            logging.warning(f"Cannot write cache {path}: {e}")
-
     def is_dns_error(exc: Exception) -> bool:
         cause = exc
         while cause:
@@ -196,6 +201,10 @@ else:
                 return True
             cause = cause.__cause__
         return False
+
+    def _scrub_key(msg):
+        """Keep the API key out of the journal — request errors embed the full URL."""
+        return str(msg).replace(TOMORROW_API_KEY, "***") if TOMORROW_API_KEY else str(msg)
 
     _session = None
 
@@ -241,8 +250,11 @@ else:
                 logging.error("Rate limit reached, trying file cache")
                 cached, ts = _load_file_cache(_TEMP_CACHE_FILE, units=TEMPERATURE_UNITS)
                 if cached and (time.time() - ts) < _CACHE_TTL:
-                    return tuple(cached) if isinstance(cached, list) else cached
-                return None, None
+                    vals = tuple(cached) if isinstance(cached, list) else cached
+                    if len(vals) == 2:
+                        return vals[0], vals[1], None
+                    return vals
+                return None, None, None
 
             request.raise_for_status()
 
@@ -263,7 +275,7 @@ else:
             if is_dns_error(e):
                 logging.error(f"[{timestamp}] DNS failure resolving api.tomorrow.io - will retry")
             else:
-                logging.error(f"[{timestamp}] Temperature request failed: {e}")
+                logging.error(f"[{timestamp}] Temperature request failed: {_scrub_key(e)}")
 
             cached, ts = _load_file_cache(_TEMP_CACHE_FILE, units=TEMPERATURE_UNITS)
             if cached and (time.time() - ts) < _CACHE_TTL:
@@ -334,7 +346,7 @@ else:
             if is_dns_error(e):
                 logging.error(f"[{timestamp}] [Forecast:{tag}] DNS failure resolving api.tomorrow.io - will retry")
             else:
-                logging.error(f"[{timestamp}] [Forecast:{tag}] API request failed: {e}")
+                logging.error(f"[{timestamp}] [Forecast:{tag}] API request failed: {_scrub_key(e)}")
 
             cached, ts = _load_file_cache(_FORECAST_CACHE_FILE, units=TEMPERATURE_UNITS)
             if cached and (time.time() - ts) < _CACHE_TTL:
@@ -399,7 +411,7 @@ else:
             if is_dns_error(e):
                 logging.error(f"[{timestamp}] [HourlyForecast:{tag}] DNS failure")
             else:
-                logging.error(f"[{timestamp}] [HourlyForecast:{tag}] API request failed: {e}")
+                logging.error(f"[{timestamp}] [HourlyForecast:{tag}] API request failed: {_scrub_key(e)}")
 
             cached, ts = _load_file_cache(_HOURLY_CACHE_FILE, units=TEMPERATURE_UNITS)
             if cached and (time.time() - ts) < _CACHE_TTL:

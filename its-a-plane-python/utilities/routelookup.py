@@ -1,31 +1,71 @@
+"""
+routelookup.py — Orchestrates route lookup across the configured APIs.
+Default source priority (set the order on the config page):
+  1. AirLabs        (free tier, 1,000 calls/month per key)
+  2. FlightAware    (free $5 credit, ~1,000 calls/month per key)
+  3. FR24           (paid FlightRadar24 API, 1 credit per flight)
+
+Responsibility: route data ONLY.
+    - origin airport (IATA + coords)
+    - destination airport (IATA + coords)
+    - scheduled/actual departure and arrival times
+
+Aircraft type and operator name are looked up separately via adsbdb
+using the icao24 hex from the ADS-B feed and merged in overhead.py.
+"""
+
+import calendar
 import json
+import logging
 import os
+import threading
 from datetime import datetime
+from time import time
 
-BASE_DIR      = os.path.dirname(os.path.dirname(__file__))
-# Module-level cache so it persists across grab cycles
-_route_cache = {}  # callsign -> result dict
-CACHE_TTL = 3600   # 1 hour
+logger = logging.getLogger(__name__)
 
-# Import each client — they self-disable if no key is configured
+BASE_DIR          = os.path.dirname(os.path.dirname(__file__))
+_route_cache      = {}
+_route_cache_lock = threading.Lock()
+CACHE_TTL         = 3600  # 1 hour
+_MAX_CACHE        = 500
+_EVICT_N          = 100
+
+DEFAULT_ORDER = ["AirLabs", "FlightAware", "FR24"]
+
+# Each client self-disables if no key is configured
 from utilities.airlabs     import get_flight_details as _airlabs_details, get_tracked_flight as _airlabs_tracked, is_available as _airlabs_ok
 from utilities.flightaware import get_flight_details as _fa_details,      get_tracked_flight as _fa_tracked,      is_available as _fa_ok
 
 try:
     from utilities.flightradar import FR24Client as _FR24Client
     _fr24_client = _FR24Client()
-    _has_fr24 = True
 except Exception:
     _fr24_client = None
-    _has_fr24 = False
+
+
+def _fr24_ok():
+    return bool(_fr24_client and _fr24_client.ok)
+
+
+def _fr24_details(callsign):
+    return _fr24_client.get_flight_details(callsign, None, None) if _fr24_client else {}
+
+
+def _fr24_tracked(callsign):
+    return _fr24_client.get_tracked_flight(callsign) if _fr24_client else None
 
 
 USAGE_FILE = os.path.join(BASE_DIR, "api_usage.json")
 API_LOG    = os.path.join(BASE_DIR, "api_calls.log")
+_usage_lock = threading.Lock()
 
+
+# ---------------------------------------------------------------------------
+# Usage tracking — each source resets on its own billing day (config page)
+# ---------------------------------------------------------------------------
 
 def _billing_period_start(reset_day=1):
-    import calendar
     day = max(1, min(31, int(reset_day)))
     today = datetime.now().date()
     def _clamp(year, month):
@@ -47,147 +87,173 @@ def _load_usage():
     try:
         with open(USAGE_FILE, "r") as f:
             data = json.load(f)
-        # Reset each source independently when its billing period rolls over
-        if data.get("AirLabs_period_start") != al_p:
-            data["AirLabs"] = 0
-            data["AirLabs_period_start"] = al_p
-        if data.get("FlightAware_period_start") != fa_p:
-            data["FlightAware"] = 0.0
-            data["FlightAware_period_start"] = fa_p
-        if data.get("FR24_period_start") != fr_p:
-            data["FR24"] = 0
-            data["FR24_period_start"] = fr_p
-        for _k in ("FlightStats", "FR24Unofficial", "month", "period_start"):
-            data.pop(_k, None)
-        return data
     except (FileNotFoundError, json.JSONDecodeError):
-        return {
-            "AirLabs": 0,           "AirLabs_period_start": al_p,
-            "FlightAware": 0.0,     "FlightAware_period_start": fa_p,
-            "FR24": 0,              "FR24_period_start": fr_p,
-        }
+        data = {}
+    # Reset each source independently when its billing period rolls over
+    if data.get("AirLabs_period_start") != al_p:
+        data["AirLabs"] = 0
+        data["AirLabs_period_start"] = al_p
+    if data.get("FlightAware_period_start") != fa_p:
+        data["FlightAware"] = 0.0
+        data["FlightAware_period_start"] = fa_p
+    if data.get("FR24_period_start") != fr_p:
+        data["FR24"] = 0
+        data["FR24_period_start"] = fr_p
+    for _k in ("month", "period_start"):
+        data.pop(_k, None)
+    return data
 
 
 def _save_usage(data):
     try:
-        with open(USAGE_FILE, "w") as f:
-            json.dump(data, f)
+        tmp = USAGE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, USAGE_FILE)
     except Exception:
         pass
 
 
-def _log_usage(source, callsign, origin, dest):
-    """Increment usage counter, overwrite usage file, and append to call log."""
-    data = _load_usage()
-    if "AirLabs" in source:
-        data["AirLabs"] = data.get("AirLabs", 0) + 1
-    elif "FlightAware" in source:
-        data["FlightAware"] = round(data.get("FlightAware", 0.0) + 0.005, 3)
-    elif "FR24" in source:
-        data["FR24"] = data.get("FR24", 0) + 1
-    _save_usage(data)
-
-    # Append to call log — local time so it matches your timezone
+def _sync_usage(data):
+    """AirLabs and FlightAware keep their own per-key usage files (they count
+    every request, including tracked-flight lookups). Mirror their totals
+    here so the config page shows one set of numbers."""
     try:
-        ts      = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        route   = f"{origin or '?'}→{dest or '?'}"
-        al      = data.get("AirLabs", 0)
-        fa      = data.get("FlightAware", 0.0)
-        fr      = data.get("FR24", 0)
-        line    = f"{ts}  {source:20s}  {callsign:10s}  {route:12s}  [AL:{al} FA:${fa:.3f} FR:{fr}]\n"
+        from utilities.airlabs import _load_usage as _al_usage
+        data["AirLabs"] = _al_usage().get("calls", 0)
+    except Exception:
+        pass
+    try:
+        from utilities.flightaware import _load_usage as _fa_usage
+        data["FlightAware"] = round(
+            sum(v.get("cost", 0.0) for v in _fa_usage().get("keys", {}).values()), 3)
+    except Exception:
+        pass
+    return data
+
+
+def _log_usage(source, callsign, origin, dest):
+    """Update the usage summary and append a line to the call log."""
+    with _usage_lock:
+        data = _sync_usage(_load_usage())
+        if source.startswith("FR24"):
+            data["FR24"] = data.get("FR24", 0) + 1
+        _save_usage(data)
+    try:
+        ts    = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        route = f"{origin or '?'}→{dest or '?'}"
+        al    = data.get("AirLabs", 0)
+        fa    = data.get("FlightAware", 0.0)
+        fr    = data.get("FR24", 0)
+        line  = (f"{ts}  {source:20s}  {callsign:10s}  {route:12s}  "
+                 f"[AL:{al} FA:${fa:.3f} FR:{fr}]\n")
         with open(API_LOG, "a", encoding="utf-8") as f:
             f.write(line)
     except Exception:
         pass
 
 
+# ---------------------------------------------------------------------------
+# Plausibility check — is the plane roughly between origin and destination?
+# ---------------------------------------------------------------------------
+
 def _is_plausible(result, plane_lat, plane_lon):
     """
-    Check that the plane's current position lies roughly between
-    origin and destination. Rejects codeshare mismatches where the
-    same flight number is used on a completely different route.
-    Returns True if plausible or if coords are missing (can't check).
+    Rejects codeshare mismatches where the same flight number is used on a
+    completely different route. True if plausible or coords are missing.
     """
-    import math as _m
-
-    o_lat = result.get("origin_latitude") or result.get("origin_lat")
-    o_lon = result.get("origin_longitude") or result.get("origin_lon")
-    d_lat = result.get("destination_latitude") or result.get("dest_lat")
-    d_lon = result.get("destination_longitude") or result.get("dest_lon")
-
+    import math
+    o_lat = result.get("origin_lat")
+    o_lon = result.get("origin_lon")
+    d_lat = result.get("dest_lat")
+    d_lon = result.get("dest_lon")
     if not all((o_lat, o_lon, d_lat, d_lon, plane_lat, plane_lon)):
-        return True  # can't check, let it through
-
+        return True
     def _nm(la1, lo1, la2, lo2):
-        la1, lo1, la2, lo2 = map(_m.radians, (la1, lo1, la2, lo2))
-        a = _m.sin((la2-la1)/2)**2 + _m.cos(la1)*_m.cos(la2)*_m.sin((lo2-lo1)/2)**2
-        return 3440.07 * 2 * _m.atan2(_m.sqrt(a), _m.sqrt(1-a))
-
+        la1, lo1, la2, lo2 = map(math.radians, (la1, lo1, la2, lo2))
+        a = math.sin((la2-la1)/2)**2 + math.cos(la1)*math.cos(la2)*math.sin((lo2-lo1)/2)**2
+        return 3440.07 * 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
     total = _nm(o_lat, o_lon, d_lat, d_lon)
     to_o  = _nm(plane_lat, plane_lon, o_lat, o_lon)
     to_d  = _nm(plane_lat, plane_lon, d_lat, d_lon)
+    margin = 1.5 if total < 100 else 1.25
+    return (to_o + to_d) <= total * margin
 
-    return (to_o + to_d) <= total * 1.25
 
+# ---------------------------------------------------------------------------
+# Normalise — extract only route fields from any API response
+# ---------------------------------------------------------------------------
 
-def _normalise(result, callsign, plane_lat, plane_lon, registration=""):
+def _normalise(result):
     """
-    Convert any source's result into the standard entry dict
-    that overhead.py / display scenes expect.
+    Extract route-only fields from any API response dict.
+    Returns None if there's no usable origin/destination.
     """
     if not result:
         return None
 
-    # Support both naming conventions
-    origin_lat = result.get("origin_latitude") or result.get("origin_lat")
-    origin_lon = result.get("origin_longitude") or result.get("origin_lon")
-    dest_lat   = result.get("destination_latitude") or result.get("dest_lat")
-    dest_lon   = result.get("destination_longitude") or result.get("dest_lon")
-
-    # owner_icao = operating carrier ICAO for logo lookup
-    owner_icao = result.get("airline_icao", "")
-    if not owner_icao and len(callsign) >= 3 and callsign[:3].isalpha():
-        owner_icao = callsign[:3]
-    owner_icao = owner_icao or ""
+    origin = result.get("origin_iata", "?") or "?"
+    dest   = result.get("dest_iata", "?")   or "?"
 
     return {
-        "airline":               result.get("airline_name", ""),
-        "plane":                 result.get("plane_type", "") or result.get("aircraft_type", ""),
-        "origin":                result.get("origin_iata", "?") or "?",
-        "origin_latitude":       origin_lat,
-        "origin_longitude":      origin_lon,
-        "destination":           result.get("dest_iata", "?") or "?",
-        "destination_latitude":  dest_lat,
-        "destination_longitude": dest_lon,
-        "owner_iata":            result.get("airline_iata", "N/A") or "N/A",
-        "owner_icao":            owner_icao,
+        "origin":               origin,
+        "origin_latitude":      result.get("origin_lat"),
+        "origin_longitude":     result.get("origin_lon"),
+        "destination":          dest,
+        "destination_latitude": result.get("dest_lat"),
+        "destination_longitude":result.get("dest_lon"),
+        "plane_type":           result.get("plane_type", "") or result.get("aircraft_type", ""),
+        "airline_name":         result.get("airline_name", ""),
         "time_scheduled_departure": result.get("time_scheduled_departure"),
         "time_scheduled_arrival":   result.get("time_scheduled_arrival"),
         "time_real_departure":      result.get("time_real_departure"),
         "time_estimated_arrival":   result.get("time_estimated_arrival"),
-        "trail":                 result.get("trail", []),
+        "trail":                    result.get("trail", []),
     }
 
 
-class RouteClient:
-    """
-    Unified route lookup client.
-    Tries available APIs in config-defined order.
-    """
+# ---------------------------------------------------------------------------
+# Empty route — returned when nothing is found
+# ---------------------------------------------------------------------------
 
+_EMPTY_ROUTE = {
+    "origin":               "?",
+    "origin_latitude":      None,
+    "origin_longitude":     None,
+    "destination":          "?",
+    "destination_latitude": None,
+    "destination_longitude":None,
+    "plane_type":           "",
+    "airline_name":         "",
+    "time_scheduled_departure": None,
+    "time_scheduled_arrival":   None,
+    "time_real_departure":      None,
+    "time_estimated_arrival":   None,
+    "trail":                    [],
+}
+
+
+def _source_config():
+    try:
+        from config import API_SOURCE_ORDER as _order, API_SOURCE_ENABLED as _enabled
+    except ImportError:
+        _order, _enabled = DEFAULT_ORDER, {}
+    return _order, _enabled
+
+
+# ---------------------------------------------------------------------------
+# RouteClient
+# ---------------------------------------------------------------------------
+
+class RouteClient:
     def __init__(self):
         self._last_source = None
-        try:
-            from config import API_SOURCE_ORDER as _order, API_SOURCE_ENABLED as _enabled
-        except ImportError:
-            _order   = ["AirLabs", "FlightAware", "FR24"]
-            _enabled = {}
-
+        _order, _enabled = _source_config()
         active = [s for s in _order if _enabled.get(s, True)]
         if active:
-            print(f"[RouteClient] Active sources: {' → '.join(active)}")
+            logger.info(f"[RouteClient] Active sources: {' → '.join(active)}")
         else:
-            print("[RouteClient] WARNING: No API keys configured — flights will show callsign only")
+            logger.warning("[RouteClient] No route sources enabled — flights will show callsign only")
 
     @property
     def ok(self):
@@ -197,48 +263,39 @@ class RouteClient:
     def last_source(self):
         return self._last_source
 
-    def get_flight_details(self, callsign, plane_lat, plane_lon,
-                           plane_type="", registration="", distance=0.0):
-        """Try each source in configuration order, return first successful result."""
-        from time import time
+    def get_route(self, callsign, plane_lat, plane_lon):
+        """
+        Look up route data (origin, destination, times) for a callsign.
+        Returns a dict with route fields only — airline name and plane type
+        come from adsbdb in overhead.py.
+        """
         import re as _re
 
-        # Check module-level cache first
-        cached = _route_cache.get(callsign)
-        if cached is not None and (time() - cached["ts"]) < CACHE_TTL:
-            return cached["data"]  # may be {} for a cached miss
+        with _route_cache_lock:
+            cached = _route_cache.get(callsign)
+            if cached is not None and (time() - cached["ts"]) < CACHE_TTL:
+                return cached["data"]
 
-        def _cache_and_return(data):
-            _route_cache[callsign] = {"data": data, "ts": time()}
+        def _cache(data):
+            with _route_cache_lock:
+                _route_cache[callsign] = {"data": data, "ts": time()}
+                if len(_route_cache) > _MAX_CACHE:
+                    oldest = sorted(_route_cache, key=lambda k: _route_cache[k]["ts"])[:_EVICT_N]
+                    for k in oldest:
+                        del _route_cache[k]
             return data
 
-        # Check callsign structure eligibility (matches private implementation logic)
-        _is_icao = bool(_re.match(r"^[A-Z]{3}[A-Z0-9]+$", callsign))
-        if not _is_icao:
-            # Fallback early to default values if it's a tail registration number (e.g. N487CB)
-            return _cache_and_return({
-                "airline": "Private", "plane": plane_type,
-                "origin": "?", "origin_latitude": None, "origin_longitude": None,
-                "destination": "?", "destination_latitude": None, "destination_longitude": None,
-                "owner_iata": "N/A", "owner_icao": callsign[:3] if len(callsign) >= 3 else "",
-                "time_scheduled_departure": None, "time_scheduled_arrival": None,
-                "time_real_departure": None, "time_estimated_arrival": None,
-                "distance_origin": 0, "distance_destination": 0, "trail": [],
-            })
+        # Only ICAO airline callsigns (e.g. UAL123, SKW4521) have routes;
+        # registrations (e.g. N107AV) are private/GA flights.
+        if not _re.match(r"^[A-Z]{3}[A-Z0-9]+$", callsign):
+            return _cache(dict(_EMPTY_ROUTE))
 
-        # Load API execution configs dynamically
-        try:
-            from config import API_SOURCE_ORDER as _order, API_SOURCE_ENABLED as _enabled
-        except ImportError:
-            _order   = ["AirLabs", "FlightAware", "FR24"]
-            _enabled = {}
+        _order, _enabled = _source_config()
 
-        # Dictionary routing setup mapping config strings to actual functional methods and checks
         _SOURCE_FNS = {
-            "AirLabs":     (lambda cs: _airlabs_details(cs), _airlabs_ok),
-            "FlightAware": (lambda cs: _fa_details(cs),      _fa_ok),
-            "FR24":        (lambda cs: _fr24_client.get_flight_details(cs, plane_lat, plane_lon, plane_type, registration, distance)
-                            if _fr24_client else None, lambda: bool(_has_fr24 and _fr24_client))
+            "AirLabs":     (_airlabs_details, _airlabs_ok),
+            "FlightAware": (_fa_details,      _fa_ok),
+            "FR24":        (_fr24_details,    _fr24_ok),
         }
 
         dubious_route = None
@@ -250,26 +307,24 @@ class RouteClient:
                 continue
             if source not in _SOURCE_FNS:
                 continue
-
             fn, check = _SOURCE_FNS[source]
             if not check():
                 continue
-
             result = fn(callsign)
             _log_usage(source, callsign,
                        result.get("origin_iata") if result else None,
-                       result.get("dest_iata")   if result else None)
-
+                       result.get("dest_iata") if result else None)
             if not result or result.get("origin_iata") in ("?", "", None):
                 continue
 
             if _is_plausible(result, plane_lat, plane_lon):
-                normalised = _normalise(result, callsign, plane_lat, plane_lon, registration)
+                normalised = _normalise(result)
                 if normalised:
                     self._last_source = source
-                    return _cache_and_return(normalised)
+                    return _cache(normalised)
             else:
                 key = (result.get("origin_iata"), result.get("dest_iata"))
+                logger.warning(f"[RouteClient] {source} {key[0]}→{key[1]} dubious for {callsign} — holding")
                 if dubious_route is None:
                     dubious_route = result
                     dubious_key   = key
@@ -277,37 +332,39 @@ class RouteClient:
                 elif key == dubious_key:
                     dubious_count += 1
                     if dubious_count >= 2:
+                        logger.info(f"[RouteClient] CONSENSUS({dubious_count}) on {key[0]}→{key[1]} for {callsign} — accepting")
                         _log_usage(f"CONSENSUS({dubious_count})", callsign, key[0], key[1])
-                        normalised = _normalise(dubious_route, callsign, plane_lat, plane_lon, registration)
+                        normalised = _normalise(dubious_route)
                         if normalised:
                             self._last_source = source
-                            return _cache_and_return(normalised)
+                            return _cache(normalised)
+                # conflicting dubious — already logged, continue to next source
 
-        _route_cache[callsign] = {"data": {}, "ts": time()}
+        if dubious_route is not None:
+            logger.warning(f"[RouteClient] DUBIOUS({dubious_count}) accepting {dubious_key[0]}→{dubious_key[1]} for {callsign}")
+            _log_usage(f"DUBIOUS({dubious_count})", callsign, dubious_key[0], dubious_key[1])
+            normalised = _normalise(dubious_route)
+            if normalised:
+                return _cache(normalised)
+
         _log_usage("NONE", callsign, None, None)
-        return {
-            "airline": "Private", "plane": plane_type,
-            "origin": "?", "origin_latitude": None, "origin_longitude": None,
-            "destination": "?", "destination_latitude": None, "destination_longitude": None,
-            "owner_iata": "N/A", "owner_icao": callsign[:3] if len(callsign) >= 3 else "",
-            "time_scheduled_departure": None, "time_scheduled_arrival": None,
-            "time_real_departure": None, "time_estimated_arrival": None,
-            "distance_origin": 0, "distance_destination": 0, "trail": [],
-        }
+        return _cache(dict(_EMPTY_ROUTE))
 
-    def get_tracked_flight(self, callsign):
-        """Search for a tracked flight globally across available sources."""
-        try:
-            from config import API_SOURCE_ORDER as _order, API_SOURCE_ENABLED as _enabled
-        except ImportError:
-            _order   = ["AirLabs", "FlightAware", "FR24"]
-            _enabled = {}
+    def get_tracked_route(self, callsign):
+        """
+        Route lookup for a tracked flight (searched globally, not zone-bounded).
+        Tries the enabled sources in the configured order.
+        Returns a route dict or None if nothing found.
+        """
+        import re as _re
+        if not _re.match(r"^[A-Z]{3}[A-Z0-9]+$", callsign):
+            return None
 
+        _order, _enabled = _source_config()
         _TRACK_FNS = {
             "AirLabs":     (_airlabs_tracked, _airlabs_ok),
             "FlightAware": (_fa_tracked,      _fa_ok),
-            "FR24":        (lambda cs: _fr24_client.get_tracked_flight(cs) if _fr24_client else None,
-                            lambda: bool(_has_fr24 and _fr24_client))
+            "FR24":        (_fr24_tracked,    _fr24_ok),
         }
 
         for source in _order:
@@ -315,14 +372,27 @@ class RouteClient:
                 continue
             if source not in _TRACK_FNS:
                 continue
-
             fn, check = _TRACK_FNS[source]
             if not check():
                 continue
-
             result = fn(callsign)
-            if result:
-                _log_usage(f"{source}(tracked)", callsign, result.get("origin"), result.get("destination"))
-                return result
+            if not result or not (result.get("origin") or result.get("destination")):
+                continue
+            _log_usage(f"{source}(tracked)", callsign,
+                       result.get("origin"), result.get("destination"))
+            self._last_source = source
+            return {
+                "origin":               result.get("origin", "?"),
+                "origin_latitude":      None,
+                "origin_longitude":     None,
+                "destination":          result.get("destination", "?"),
+                "destination_latitude": result.get("dest_lat"),
+                "destination_longitude":result.get("dest_lon"),
+                "time_scheduled_departure": result.get("time_scheduled_departure"),
+                "time_scheduled_arrival":   result.get("time_scheduled_arrival"),
+                "time_real_departure":      result.get("time_real_departure"),
+                "time_estimated_arrival":   result.get("time_estimated_arrival"),
+                "trail":                    [],
+            }
 
         return None
