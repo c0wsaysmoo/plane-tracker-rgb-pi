@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 import logging
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
 
+logger = logging.getLogger(__name__)
+
 # Ensure project root is in path for utilities imports
 _WEB_DIR  = os.path.dirname(__file__)
 _BASE_DIR = os.path.abspath(os.path.join(_WEB_DIR, ".."))
@@ -40,48 +42,8 @@ def load_json(path, default):
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
-        print(f"Could not load {path}: {e}")
+        logger.warning(f"Could not load {path}: {e}")
         return default
-
-
-def lookup_flight(callsign):
-    """Look up a flight using routelookup cascade (AirLabs → FlightAware → FR24)."""
-    callsign = callsign.strip().upper()
-    try:
-        from utilities.routelookup import RouteClient
-        from utilities.opensky import OpenSkyClient
-        rc = RouteClient()
-        os = OpenSkyClient()
-
-        # Check if airborne via OpenSky first
-        state = os.find_callsign(callsign)
-        if not state:
-            return {"found": False}
-
-        # Get route info via cascade
-        details = rc.get_flight_details(
-            callsign,
-            state["latitude"],
-            state["longitude"],
-        )
-
-        origin = details.get("origin", "???") or "???"
-        dest   = details.get("destination", "???") or "???"
-        airline = details.get("airline", "")
-
-        return {
-            "found":       True,
-            "callsign":    callsign,
-            "number":      callsign,
-            "airline":     airline,
-            "origin":      origin,
-            "destination": dest,
-            "summary":     f"{airline} {callsign} {origin}→{dest}",
-        }
-
-    except Exception as e:
-        print(f"Lookup error: {e}")
-        return {"found": False, "error": str(e)}
 
 
 def search_route(origin, destination):
@@ -128,8 +90,93 @@ def search_route(origin, destination):
             })
         return {"found": bool(results), "flights": results}
     except Exception as e:
-        print(f"Route search error: {e}")
+        logger.exception("Route search error")
         return {"found": False, "error": str(e)}
+
+def _fa_lookup_callsign(callsign):
+    """
+    Call FlightAware /flights/{ident} and return flights from yesterday through
+    tomorrow as picker dicts — so a long-haul that departed yesterday but is
+    still airborne, or tomorrow's departure, can both be found and tracked.
+    """
+    from time import time as _time
+    from datetime import timedelta
+    now = _time()
+    results = []
+    try:
+        from utilities.flightaware import _get_active_key, _parse_flight, BASE_URL, _increment_usage, is_available as _fa_ok
+        import requests as _req
+        if not _fa_ok():
+            return []
+        key = _get_active_key()
+        now_utc = datetime.now(timezone.utc)
+        r = _req.get(
+            f"{BASE_URL}/flights/{callsign}",
+            headers={"x-apikey": key},
+            params={
+                "max_pages": 1,
+                "start": (now_utc - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end":   (now_utc + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            timeout=10,
+        )
+        _increment_usage(key)
+        # Log the lookup call
+        try:
+            from utilities.routelookup import _log_usage
+            _log_usage("FlightAware(lookup)", callsign, None, None)
+        except Exception:
+            pass
+        if r.status_code != 200:
+            logger.warning(f"[lookup] FlightAware HTTP {r.status_code} for {callsign}")
+            return []
+        flights = r.json().get("flights", [])
+        logger.info(f"[lookup] FlightAware returned {len(flights)} flights for {callsign}")
+        for f in flights:
+            parsed = _parse_flight(f)
+            sched_dep = parsed.get("time_scheduled_departure")
+            # Yesterday through tomorrow (landed/cancelled ones are dropped
+            # later in the merge, leaving e.g. a still-airborne long-haul)
+            if sched_dep and abs(sched_dep - now) > 2 * 86400:
+                continue
+            origin = parsed.get("origin_iata", "")
+            dest   = parsed.get("dest_iata", "")
+            if not origin and not dest:
+                continue
+            status = f.get("status", "Scheduled")
+            # Use the operating ident FA resolved, not the searched one — a
+            # marketing number like UA4746 resolves to SKW4746, which is what
+            # the aircraft broadcasts and what ADS-B tracking needs
+            actual_ident = (f.get("ident_icao") or f.get("ident") or callsign).strip().upper()
+            results.append({
+                "flight_id":           f.get("fa_flight_id", ""),
+                "callsign":            actual_ident,
+                "registration":        f.get("registration", ""),
+                "aircraft":            f.get("aircraft_type", ""),
+                "airline":             parsed.get("airline_name", ""),
+                "origin":              origin,
+                "destination":         dest,
+                "latitude":            0, "longitude": 0, "altitude": 0,
+                "is_live":             status == "En Route",
+                "status":              status,
+                "scheduled_departure": sched_dep,
+                "cached_route": {
+                    "origin":               origin,
+                    "origin_latitude":      parsed.get("origin_lat"),
+                    "origin_longitude":     parsed.get("origin_lon"),
+                    "destination":          dest,
+                    "destination_latitude": parsed.get("dest_lat"),
+                    "destination_longitude":parsed.get("dest_lon"),
+                    "time_scheduled_departure": sched_dep,
+                    "time_scheduled_arrival":   parsed.get("time_scheduled_arrival"),
+                    "time_real_departure":      parsed.get("time_real_departure"),
+                    "time_estimated_arrival":   parsed.get("time_estimated_arrival"),
+                },
+            })
+    except Exception as e:
+        logger.exception("[lookup] _fa_lookup_callsign error")
+    return results
+
 
 # --- Routes ---
 
@@ -157,21 +204,28 @@ def api_calls_log():
 def api_calls_log_json():
     return send_from_directory(BASE_DIR, "api_calls.log", mimetype="text/plain")
 
+@app.get("/closest/log")
+def closest_log_page():
+    return render_template("log_viewer.html",
+        title="Closest Flights Log", data_url="/closest/json", mode="flights")
+
+@app.get("/farthest/log")
+def farthest_log_page():
+    return render_template("log_viewer.html",
+        title="Farthest Flights Log", data_url="/farthest/json", mode="flights")
+
+@app.get("/counter/log")
+def counter_log_page():
+    return render_template("log_viewer.html",
+        title="Flight Counter Log", data_url="/counter", mode="counter")
+
 @app.get("/closest")
 def closest_page():
     return render_template("closest_map.html")
 
-@app.get("/closest/log")
-def closest_log_page():
-    return render_template("log_viewer.html", title="CLOSEST FLIGHT LOGS", mode="flights", data_url="/closest/json")
-
 @app.get("/farthest")
 def farthest_page():
     return render_template("farthest_map.html")
-
-@app.get("/farthest/log")
-def farthest_log_page():
-    return render_template("log_viewer.html", title="FARTHEST FLIGHTS LOGS", mode="flights", data_url="/farthest/json")
 
 @app.get("/tracked/json")
 def tracked_json():
@@ -180,12 +234,13 @@ def tracked_json():
 @app.post("/tracked/lookup")
 def tracked_lookup():
     """
-    Call 1 of 2 for tracked flights.
-    Queries the configured API cascade (AirLabs → FlightAware → FR24) for all
-    flights matching the callsign, returning scheduled legs so the user can
-    pick the right one (e.g. ORD→LAX vs LAX→JFK for the same flight number).
-    No adsb.lol call is made here — position tracking only begins after the
-    user selects a flight and it goes airborne.
+    Call 1: Look up a callsign.
+    - AirLabs / FR24 (whichever is enabled first in the source order) → the
+      current or next instance of the flight
+    - FlightAware /flights/{ident} → scheduled instances (always fetched, so a
+      currently-flying instance never hides later departures of the same number)
+    - Both lists are merged into one picker; single combined result auto-selects
+    - Fallback: ADS-B position only
     """
     data     = request.get_json(force=True)
     callsign = data.get("callsign", "").strip().upper()
@@ -193,104 +248,217 @@ def tracked_lookup():
         return jsonify({"found": False, "error": "No callsign provided"})
 
     try:
-        from utilities.routelookup import RouteClient
-        rc = RouteClient()
-        flights = rc.get_tracked_flight(callsign)
+        live_results = []
 
-        if not flights:
+        # ── Path 1: AirLabs / FR24 (first enabled source that finds it) ──
+        try:
+            from utilities.routelookup import (
+                _source_config, _airlabs_tracked, _airlabs_ok,
+                _fr24_tracked, _fr24_ok, _log_usage,
+            )
+            from utilities.airports import get_airport_coords as _gac
+            _order, _enabled = _source_config()
+            _fns = {"AirLabs": (_airlabs_tracked, _airlabs_ok),
+                    "FR24":    (_fr24_tracked,    _fr24_ok)}
+            for source in _order:
+                if source not in _fns or not _enabled.get(source, True):
+                    continue
+                fn, check = _fns[source]
+                if not check():
+                    continue
+                f = fn(callsign)
+                _log_usage(f"{source}(lookup)", callsign,
+                           f.get("origin") if f else None,
+                           f.get("destination") if f else None)
+                if not f or not (f.get("origin") or f.get("destination")):
+                    continue
+                origin_iata = f.get("origin") or ""
+                dest_iata   = f.get("destination") or ""
+                oc = _gac(origin_iata) if origin_iata else {}
+                dc = _gac(dest_iata)   if dest_iata   else {}
+                is_live   = bool(f.get("is_live"))
+                sched_dep = f.get("time_scheduled_departure")
+                if is_live and sched_dep and sched_dep > time.time():
+                    # Airborne flights can't depart in the future: the source sent
+                    # another leg's time. Left as-is, the tracker would wait for it
+                    # before looking for the plane. Use the real departure instead.
+                    real_dep  = f.get("time_real_departure")
+                    sched_dep = real_dep if real_dep and real_dep <= time.time() else None
+                live_results = [{
+                    "flight_id":           f.get("flight_id", ""),
+                    "callsign":            callsign,
+                    "registration":        f.get("registration", ""),
+                    "aircraft":            f.get("aircraft_type", "") or f.get("plane", ""),
+                    "airline":             f.get("airline_name", ""),
+                    "origin":              origin_iata,
+                    "destination":         dest_iata,
+                    "latitude":            f.get("latitude") or 0,
+                    "longitude":           f.get("longitude") or 0,
+                    "altitude":            f.get("altitude") or 0,
+                    "is_live":             is_live,
+                    "status":              "Airborne" if is_live else "Scheduled",
+                    "scheduled_departure": float(sched_dep) if sched_dep else None,
+                    "cached_route": {
+                        "origin":               origin_iata,
+                        "origin_latitude":      oc.get("lat"),
+                        "origin_longitude":     oc.get("lon"),
+                        "destination":          dest_iata,
+                        "destination_latitude": f.get("dest_lat") or dc.get("lat"),
+                        "destination_longitude":f.get("dest_lon") or dc.get("lon"),
+                        "time_scheduled_departure": sched_dep,
+                        "time_scheduled_arrival":   f.get("time_scheduled_arrival"),
+                        "time_real_departure":      f.get("time_real_departure"),
+                        "time_estimated_arrival":   f.get("time_estimated_arrival"),
+                    },
+                }]
+                logger.info(f"[lookup] {source}: {origin_iata}→{dest_iata} for {callsign}")
+                break
+        except Exception:
+            logger.exception("[lookup] AirLabs/FR24 lookup error")
+
+        # ── Path 2: FlightAware scheduled lookup ──
+        # Always fetched, even when Path 1 found an airborne flight, so that when
+        # several flights share a callsign the later scheduled instances are
+        # offered in the picker instead of auto-selecting the one flying now.
+        try:
+            fa_results = _fa_lookup_callsign(callsign)
+        except Exception:
+            fa_results = []
+
+        live_now = [lr for lr in live_results if lr.get("is_live")]
+        merged = list(live_results)
+        for r in fa_results:
+            status = (r.get("status") or "").lower()
+            # Can't track a flight that already landed or was cancelled
+            if "arrived" in status or "cancel" in status:
+                continue
+            if live_now and "en route" in status:
+                # FlightAware's copy of the flight Path 1 already reports live.
+                # AirLabs can mix in the schedule of another leg with the same
+                # flight number, so keep FlightAware's times for this leg.
+                for lr in live_now:
+                    if (lr.get("origin"), lr.get("destination")) != (r.get("origin"), r.get("destination")):
+                        continue
+                    lr["scheduled_departure"] = r.get("scheduled_departure") or lr.get("scheduled_departure")
+                    lr["registration"] = lr.get("registration") or r.get("registration", "")
+                    lr_route, fa_route = lr.get("cached_route") or {}, r.get("cached_route") or {}
+                    for k in ("time_scheduled_departure", "time_scheduled_arrival",
+                              "time_real_departure", "time_estimated_arrival"):
+                        if fa_route.get(k):
+                            lr_route[k] = fa_route[k]
+                continue
+            dep = r.get("scheduled_departure")
+            if dep and any(abs(dep - lr["scheduled_departure"]) < 1800
+                           for lr in live_results if lr.get("scheduled_departure")):
+                continue
+            merged.append(r)
+        merged.sort(key=lambda r: r.get("scheduled_departure") or 0)
+
+        if len(merged) == 1:
+            r = merged[0]
+            dep = r.get("scheduled_departure")
+            dep_str = f" DEP {datetime.fromtimestamp(dep, tz=timezone.utc).strftime('%H:%M UTC')}" if dep else ""
+            return jsonify({"found": True, "multiple": False, "callsign": callsign, "flight": r,
+                            "summary": f"{r['airline'] or callsign} {r['origin']}→{r['destination']} ({r['status']}){dep_str}"})
+        elif len(merged) > 1:
+            n_live = sum(1 for r in merged if r.get("status") == "Airborne")
+            note = f" ({n_live} airborne)" if n_live else ""
+            return jsonify({"found": True, "multiple": True, "callsign": callsign, "flights": merged,
+                            "summary": f"{len(merged)} flights found{note} — please select one"})
+
+        # ── Path 3: ADS-B position-only fallback ──
+        from utilities.opensky import OpenSkyClient
+        state = OpenSkyClient().find_callsign(callsign)
+        if state:
             return jsonify({
-                "found":   False,
-                "callsign": callsign,
-                "summary": f"{callsign} not found — check the callsign or try again closer to departure.",
+                "found": True, "multiple": False, "callsign": callsign,
+                "flight": {
+                    "flight_id": "", "callsign": callsign,
+                    "registration": state.get("icao24", ""),
+                    "aircraft": "", "airline": "", "origin": "", "destination": "",
+                    "latitude": state.get("latitude"), "longitude": state.get("longitude"),
+                    "altitude": state.get("altitude", 0), "is_live": True,
+                    "status": "Airborne", "scheduled_departure": None, "cached_route": None,
+                },
+                "summary": f"{callsign} is airborne (position only — no route data)",
             })
 
-        # Normalise to list — some sources return a single dict, others a list
-        if isinstance(flights, dict):
-            flights = [flights]
-
-        # Shape each entry for the picker
-        results = []
-        for f in flights:
-            sched_dep = f.get("time_scheduled_departure") or f.get("scheduled_departure")
-            origin    = f.get("origin", "") or f.get("origin_iata", "")
-            dest      = f.get("destination", "") or f.get("dest_iata", "")
-            airline   = f.get("airline_name", "") or f.get("airline", "")
-            aircraft  = f.get("aircraft_type", "") or f.get("plane", "")
-            is_live   = bool(f.get("is_live"))
-            status    = "Airborne" if is_live else ("Scheduled" if sched_dep else "Unknown")
-
-            # cached_route is stored in tracked_flight.json so overhead.py has
-            # coord data from the moment the flight goes airborne
-            cached_route = {
-                "origin":                   origin,
-                "origin_latitude":          f.get("origin_latitude") or f.get("origin_lat"),
-                "origin_longitude":         f.get("origin_longitude") or f.get("origin_lon"),
-                "destination":              dest,
-                "destination_latitude":     f.get("destination_latitude") or f.get("dest_lat"),
-                "destination_longitude":    f.get("destination_longitude") or f.get("dest_lon"),
-                "time_scheduled_departure": sched_dep,
-                "time_scheduled_arrival":   f.get("time_scheduled_arrival"),
-                "time_real_departure":      f.get("time_real_departure"),
-                "time_estimated_arrival":   f.get("time_estimated_arrival"),
-                "airline_name":             airline,
-                "aircraft_type":            aircraft,
-            }
-
-            results.append({
-                "callsign":            callsign,
-                "flight_id":           f.get("flight_id", ""),
-                "airline":             airline,
-                "origin":              origin,
-                "destination":         dest,
-                "aircraft":            aircraft,
-                "registration":        f.get("registration", ""),
-                "is_live":             is_live,
-                "status":              status,
-                "scheduled_departure": sched_dep,
-                "cached_route":        cached_route,
-            })
-
-        if len(results) == 1:
-            r      = results[0]
-            dep    = r["scheduled_departure"]
-            dep_str = (f" DEP {datetime.fromtimestamp(dep, tz=timezone.utc).strftime('%H:%M UTC')}"
-                       if dep else "")
-            route  = f"{r['origin']}→{r['destination']}" if r["origin"] and r["destination"] else ""
-            summary = "  ·  ".join(filter(None, [
-                r["airline"] or callsign, route, r["aircraft"],
-                dep_str.strip(), "AIRBORNE NOW" if r["is_live"] else "",
-            ]))
-            return jsonify({"found": True, "multiple": False, "callsign": callsign,
-                            "flight": r, "summary": summary})
-
-        # Multiple legs — show picker
-        return jsonify({"found": True, "multiple": True, "callsign": callsign,
-                        "flights": results,
-                        "summary": f"{len(results)} flights found for {callsign} — select a leg"})
+        return jsonify({
+            "found": False, "callsign": callsign,
+            "summary": f"{callsign} not found — check the callsign or try again closer to departure.",
+        })
 
     except Exception as e:
-        print(f"[lookup] Error: {e}")
-        import traceback; traceback.print_exc()
+        logger.exception("[lookup] Error")
         return jsonify({"found": False, "error": str(e)})
+
+def _save_tracked(payload):
+    with open(TRACKED_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
 
 @app.post("/tracked/set")
 def tracked_set():
+    """Track a flight. mode "replace" (default) tracks just this flight and drops
+    any queued legs; mode "append" adds it as the next leg of a multi-leg trip.
+    The overhead loop moves on to queued legs as each one lands."""
     data         = request.get_json(force=True)
     callsign     = data.get("callsign", "").strip().upper()
     cached_route = data.get("cached_route")
     flight_id    = data.get("flight_id", "")
     sched_dep    = data.get("scheduled_departure")
-    is_live      = bool(data.get("is_live"))
+    mode         = data.get("mode", "replace")
     try:
-        payload = {"callsign": callsign}
-        if cached_route:  payload["cached_route"]        = cached_route
-        if flight_id:     payload["flight_id"]           = flight_id
-        if sched_dep:     payload["scheduled_departure"] = sched_dep
-        if is_live:       payload["airborne"]            = True
-        with open(TRACKED_FILE, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
+        leg = {"callsign": callsign}
+        if cached_route:  leg["cached_route"]        = cached_route
+        if flight_id:     leg["flight_id"]           = flight_id
+        if sched_dep:     leg["scheduled_departure"] = sched_dep
+
+        current = load_json(TRACKED_FILE, {"callsign": ""})
+        if mode == "append" and callsign and current.get("callsign"):
+            queue = current.get("queue") or []
+            queue.append(leg)
+            # Keep legs in departure order; legs with no known time go last
+            queue.sort(key=lambda l: (l.get("scheduled_departure") is None,
+                                      l.get("scheduled_departure") or 0))
+            current["queue"] = queue
+            _save_tracked(current)
+            n = (current.get("leg") or 1) + 1 + next(i for i, l in enumerate(queue) if l is leg)
+            return jsonify({"message": f"Added {callsign} as leg {n}."})
+
+        _save_tracked(leg)
         msg = f"Now tracking {callsign}." if callsign else "Tracking cleared."
         return jsonify({"message": msg})
+    except Exception as e:
+        return jsonify({"message": f"Error saving: {e}"}), 500
+
+@app.post("/tracked/remove")
+def tracked_remove():
+    """Remove one leg. index 0 is the current leg (the next queued leg takes its
+    place); 1+ are queued legs in order."""
+    index = int((request.get_json(force=True) or {}).get("index", -1))
+    try:
+        current = load_json(TRACKED_FILE, {"callsign": ""})
+        queue   = current.get("queue") or []
+        if index == 0:
+            if queue:
+                new = dict(queue[0])
+                new["leg"] = current.get("leg") or 1
+                if queue[1:]:
+                    new["queue"] = queue[1:]
+            else:
+                new = {"callsign": ""}
+            _save_tracked(new)
+        elif 1 <= index <= len(queue):
+            queue.pop(index - 1)
+            if queue:
+                current["queue"] = queue
+            else:
+                current.pop("queue", None)
+            _save_tracked(current)
+        else:
+            return jsonify({"message": "No such leg."}), 400
+        return jsonify({"message": "Leg removed."})
     except Exception as e:
         return jsonify({"message": f"Error saving: {e}"}), 500
 
@@ -305,20 +473,8 @@ def search_route_endpoint():
 
 @app.get("/debug/route")
 def debug_route():
-    """Debug endpoint — not available without FR24 scraper."""
+    """Debug endpoint (deprecated)."""
     return jsonify({"error": "Debug route endpoint deprecated"})
-
-@app.get("/debug/flightaware/<callsign>")
-def debug_flightaware(callsign):
-    """Return raw FlightAware API response for a callsign."""
-    try:
-        from utilities.flightaware import FlightAwareClient
-        fa = FlightAwareClient()
-        result = fa.get_tracked_flight(callsign.strip().upper())
-        return jsonify(result)
-    except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()})
 
 @app.get("/overhead/json")
 def overhead_json():
@@ -334,24 +490,34 @@ def overhead_json():
 
 @app.get("/tracked/json/live")
 def tracked_json_live():
-    """Return current tracked flight data for slave trackers.
-    If the flight is airborne (is_live=True), returns empty so slaves don't show it.
-    If pre-departure, returns the saved forecast data from tracked_flight.json.
-    """
-    # Check if currently airborne via the live data written by overhead.py
+    """Return the *live* tracked flight data (position/altitude/ETA) for slave
+    trackers. current_tracked.json is written every grab cycle by Overhead._grab;
+    it carries the live fields, unlike tracked_flight.json which only stores the
+    set callsign/route. Falls back to the static file if the live file is missing."""
+    def _with_landmark(data):
+        # Attach the nearest-landmark name so the web mirror can render the same
+        # stats line as the matrix (trackedstats.py derives this live from lat/lon).
+        try:
+            if (isinstance(data, dict)
+                    and data.get("latitude") is not None
+                    and data.get("longitude") is not None
+                    and "nearest_landmark" not in data):
+                from utilities.landmarks import get_nearest_landmark
+                nearest = get_nearest_landmark(data["latitude"], data["longitude"])
+                if nearest and nearest.get("name"):
+                    data["nearest_landmark"] = nearest["name"]
+        except Exception:
+            pass
+        return data
     try:
-        with open(os.path.join(BASE_DIR, "tracked_live.json"), "r") as f:
-            live = json.load(f)
-        if live and live.get("callsign") and live.get("is_live"):
+        with open(os.path.join(BASE_DIR, "current_tracked.json"), "r") as f:
+            return jsonify(_with_landmark(json.load(f)))
+    except Exception:
+        try:
+            with open(os.path.join(BASE_DIR, "tracked_flight.json"), "r") as f:
+                return jsonify(_with_landmark(json.load(f)))
+        except Exception:
             return jsonify({"callsign": ""})
-    except Exception:
-        pass
-    # Not airborne — serve the forecast/pre-departure record
-    try:
-        with open(os.path.join(BASE_DIR, "tracked_flight.json"), "r") as f:
-            return jsonify(json.load(f))
-    except Exception:
-        return jsonify({"callsign": ""})
 
 @app.get("/weather/json")
 def weather_json():
@@ -389,18 +555,18 @@ def weather_json():
     except Exception:
         pass
     return jsonify({
-        "temperature":     temp_data,
-        "humidity":        humidity_data,
-        "weatherCode":     weather_code_data,
-        "forecast":        forecast_data,
-        "hourly_forecast": hourly_data,
-        "moonPhase":       moon_phase,
+        "temperature": temp_data,
+        "humidity":    humidity_data,
+        "weatherCode": weather_code_data,
+        "forecast":         forecast_data,
+        "hourly_forecast":  hourly_data,
+        "moonPhase":        moon_phase,
     })
 
 @app.get("/clock/json")
 def clock_json():
     """Serve astronomy data and pre-computed clock alerts to slave Pis."""
-    result = {"sunrise": "", "sunset": "", "moonrise": "", "moonset": "", "illumination": "NA", "alerts": []}
+    result = {"sunrise": "", "sunset": "", "alerts": []}
     try:
         with open(os.path.join(BASE_DIR, ".cache", "suntimes.json"), "r") as f:
             obj = json.load(f)
@@ -444,7 +610,7 @@ def iss_json():
                         "position": get_iss_position(),
                         "passes": get_iss_passes()})
     except Exception:
-        return jsonify({"alert": None, "pass_data": None, "position": None})
+        return jsonify({"alert": None, "pass_data": None, "position": None, "passes": []})
 
 @app.get("/api/iss-position")
 def iss_position():
@@ -462,7 +628,7 @@ def iss_passes():
         from utilities.iss import get_iss_passes
         return jsonify(get_iss_passes())
     except Exception:
-        return jsonify(None)
+        return jsonify([])
 
 @app.get("/api/iss-groundtrack")
 def iss_groundtrack():
@@ -491,14 +657,6 @@ def airport_status_json():
     except Exception:
         return jsonify([])
 
-@app.get("/display")
-def display_page():
-    from flask import make_response
-    resp = make_response(render_template("display.html"))
-    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
-    resp.headers["Pragma"] = "no-cache"
-    return resp
-
 @app.get("/logos/<path:filename>")
 def serve_logo(filename):
     """Serve airline logo PNGs from ~/logos/."""
@@ -523,6 +681,7 @@ def serve_icon(filename):
     """Serve weather icon PNGs upscaled to 64x64 for web display."""
     import io
     from PIL import Image
+    # Try common icon locations
     for candidate in [
         os.path.join(BASE_DIR, "icons", filename),
         os.path.join(BASE_DIR, "..", "icons", filename),
@@ -532,6 +691,7 @@ def serve_icon(filename):
             icon_path = candidate
             break
     else:
+        app.logger.warning(f"Icon not found: {filename} (checked BASE_DIR={BASE_DIR})")
         return ("Not found", 404)
     try:
         img = Image.open(icon_path).convert("RGBA")
@@ -569,32 +729,41 @@ def airport_code():
     if lat is not None and lon is not None:
         try:
             import requests as _req
-            r = _req.get(
-                "https://nominatim.openstreetmap.org/reverse",
-                params={"lat": lat, "lon": lon, "format": "json", "zoom": 13},
-                headers={"User-Agent": "plane-tracker-rgb-pi/1.0"},
-                timeout=5,
-            )
-            if r.status_code == 200:
-                addr = r.json().get("address", {})
-                # Try neighbourhood/suburb first, then fall back to town/city
-                neighbourhood = (
-                    addr.get("neighbourhood")
-                    or addr.get("suburb")
-                    or addr.get("quarter")
-                    or addr.get("village")
+            # Cache in app context so Nominatim is only called once per run
+            cache_key = f"_nominatim_{lat}_{lon}"
+            cached = getattr(app, cache_key, None)
+            if cached is not None:
+                location_name = cached
+            else:
+                r = _req.get(
+                    "https://nominatim.openstreetmap.org/reverse",
+                    params={"lat": lat, "lon": lon, "format": "json", "zoom": 15},
+                    headers={"User-Agent": "plane-tracker-rgb-pi/1.0"},
+                    timeout=5,
                 )
-                city = (
-                    addr.get("city")
-                    or addr.get("town")
-                    or addr.get("county")
-                )
-                if neighbourhood and city:
-                    location_name = f"{neighbourhood}, {city}"
-                elif city:
-                    location_name = city
+                if r.status_code == 200:
+                    addr = r.json().get("address", {})
+                    # Try neighbourhood/suburb first, then fall back to town/city
+                    neighbourhood = (
+                        addr.get("neighbourhood")
+                        or addr.get("suburb")
+                        or addr.get("city_district")
+                        or addr.get("district")
+                        or addr.get("quarter")
+                        or addr.get("village")
+                    )
+                    city = (
+                        addr.get("city")
+                        or addr.get("town")
+                        or addr.get("county")
+                    )
+                    if neighbourhood and city:
+                        location_name = f"{neighbourhood}, {city}"
+                    elif city:
+                        location_name = city
+                    setattr(app, cache_key, location_name)
         except Exception as e:
-            print(f"Reverse geocode failed: {e}")
+            logger.warning(f"Reverse geocode failed: {e}")
 
     return jsonify({"code": code, "name": location_name})
 
@@ -613,6 +782,19 @@ def flight_counter():
                 "first_seen": "",
                 "last_seen": "",
             }}
+        # Apply display airport-code overrides (config: airport_code_overrides) so the stats
+        # maps/charts show the preferred code. This also merges history logged
+        # under either code onto one node, since both resolve to the same place.
+        try:
+            from config import display_airport_code as _dac
+            for _day in log.values():
+                for _fl in _day.get("flights", []):
+                    if _fl.get("origin"):
+                        _fl["origin"] = _dac(_fl["origin"])
+                    if _fl.get("dest"):
+                        _fl["dest"] = _dac(_fl["dest"])
+        except Exception:
+            pass
         return jsonify(log)
     except Exception:
         return jsonify({})
@@ -744,8 +926,12 @@ def api_system():
     try:
         with open("/proc/loadavg") as f:
             parts = f.read().split()
-            result["load_avg"] = [float(parts[0]), float(parts[1]), float(parts[2])]
-    except Exception: result["load_avg"] = None
+            result["load_1"]  = float(parts[0])
+            result["load_5"]  = float(parts[1])
+            result["load_15"] = float(parts[2])
+    except Exception:
+        result["load_1"] = result["load_5"] = result["load_15"] = None
+    result["cpu_count"] = os.cpu_count() or 1
     try:
         # Copy the existing environment and safely add/override TZ and LANG
         custom_env = os.environ.copy()
@@ -761,7 +947,7 @@ def api_system():
             result["service_uptime_secs"] = int((datetime.now(_tz.utc) - dt).total_seconds())
         else: result["service_uptime_secs"] = None
     except Exception as e: 
-        print(f"Uptime parse error: {e}")
+        logger.warning(f"Uptime parse error: {e}")
         result["service_uptime_secs"] = None
     return jsonify(result)
 
@@ -782,6 +968,10 @@ def airport_coords_endpoint():
         from utilities.airports import get_airport_coords
     except Exception:
         return jsonify({})
+    try:
+        from config import airport_name_override
+    except Exception:
+        airport_name_override = lambda c: ""
     result = {}
     for raw in codes[:200]:
         code = raw.strip().upper()
@@ -789,18 +979,75 @@ def airport_coords_endpoint():
             continue
         coords = get_airport_coords(code)
         if coords:
-            result[code] = {"lat": coords["lat"], "lon": coords["lon"], "name": coords.get("name", "")}
+            name = coords.get("name", "")
+            # Name override (e.g. PBI) to replace an unwanted database name. The
+            # frontend still abbreviates it (e.g. "Palm Beach International
+            # Airport" -> "Palm Beach"), same as every other airport.
+            override = airport_name_override(code)
+            if override:
+                name = override
+            result[code] = {"lat": coords["lat"], "lon": coords["lon"], "name": name}
+    return jsonify(result)
+
+@app.post("/api/route-coords")
+def route_coords_endpoint():
+    """Resolve "ORIG↔DEST" routes to coordinates for both ends. Codes that match
+    more than one airport (e.g. PVG: Shanghai vs Hampton Roads) are resolved to
+    whichever pairing best fits a flight seen over the home watch zone."""
+    routes = (request.get_json(force=True, silent=True) or {}).get("routes", [])
+    try:
+        from utilities.airports import resolve_route
+    except Exception:
+        return jsonify({})
+    try:
+        from config import airport_name_override
+    except Exception:
+        airport_name_override = lambda c: ""
+    ref_lat = ref_lon = None
+    try:
+        import importlib
+        import config as _config
+        importlib.reload(_config)
+        z = getattr(_config, "ZONE_HOME", None)
+        if z:
+            ref_lat = (z["tl_y"] + z["br_y"]) / 2
+            ref_lon = (z["tl_x"] + z["br_x"]) / 2
+        else:
+            ref_lat, ref_lon = _config.LOCATION_HOME[:2]
+    except Exception:
+        pass
+
+    def _out(code, entry):
+        if not entry:
+            return None
+        return {"lat": entry["lat"], "lon": entry["lon"],
+                "name": airport_name_override(code) or entry.get("name", "")}
+
+    result = {}
+    for route in routes[:500]:
+        parts = str(route).split("↔")
+        if len(parts) != 2:
+            continue
+        o, d = parts[0].strip().upper(), parts[1].strip().upper()
+        oc, dc = resolve_route(o, d, ref_lat, ref_lon)
+        result[route] = {"o": _out(o, oc), "d": _out(d, dc)}
     return jsonify(result)
 
 @app.get("/api/aircraft-types")
 def api_aircraft_types():
-    """Serve aircraft type code → friendly name lookup to the frontend."""
+    """Serve aircraft type code → friendly name lookup to the frontend.
+    Reads aircraft_types.json from the project root (one level up from web/).
+    Both ICAO codes (e.g. 'B738') and short codes (e.g. '738') resolve to
+    the friendly name (e.g. 'Boeing 737-800').
+    """
     types_path = os.path.join(BASE_DIR, "aircraft_types.json")
     try:
         with open(types_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+    # Flatten: ICAO code → name, and every short code → same name
     result = {}
     for icao, entry in raw.items():
         name = entry.get("name", icao)
@@ -830,7 +1077,7 @@ def wifi_status():
         )
         networks = []
         connected_ssid = None
-        seen = {}  # ssid -> index in networks list
+        seen = set()
         for line in result.stdout.strip().splitlines():
             parts = line.split(":")
             if len(parts) < 4:
@@ -839,24 +1086,42 @@ def wifi_status():
             ssid     = parts[1]
             signal   = parts[2]
             security = ":".join(parts[3:])
-            if not ssid:
+            if not ssid or ssid in seen:
                 continue
-            if active == "yes":
-                connected_ssid = ssid
-            # If already seen, upgrade to active if this BSSID is the connected one
-            if ssid in seen:
-                if active == "yes":
-                    networks[seen[ssid]]["active"] = True
-                    networks[seen[ssid]]["signal"] = int(signal) if signal.isdigit() else 0
-                continue
-            seen[ssid] = len(networks)
-            networks.append({
+            seen.add(ssid)
+            entry = {
                 "ssid":     ssid,
                 "signal":   int(signal) if signal.isdigit() else 0,
                 "security": security.strip(),
-                "active":   active == "yes",
-            })
+                "active":   active in ("yes", "*"),
+            }
+            if active in ("yes", "*"):
+                connected_ssid = ssid
+            networks.append(entry)
         networks.sort(key=lambda x: x["signal"], reverse=True)
+
+        # Fallback: if scan didn't identify active network, ask NM directly
+        if not connected_ssid:
+            active_result = subprocess.run(
+                ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"],
+                capture_output=True, text=True, timeout=5
+            )
+            for line in active_result.stdout.splitlines():
+                parts = line.split(":")
+                if len(parts) >= 3 and parts[1] == "802-11-wireless" and parts[2] == "wlan0":
+                    conn_name = parts[0]
+                    if conn_name.startswith("netplan-wlan0-"):
+                        connected_ssid = conn_name[len("netplan-wlan0-"):]
+                    else:
+                        connected_ssid = conn_name
+                    break
+
+        # Mark the matching network as active in the list
+        if connected_ssid:
+            for n in networks:
+                if n["ssid"] == connected_ssid:
+                    n["active"] = True
+                    break
 
         ip_result = subprocess.run(
             ["nmcli", "-t", "-f", "IP4.ADDRESS", "device", "show", "wlan0"],
@@ -892,7 +1157,7 @@ def wifi_scan():
             capture_output=True, text=True, timeout=10
         )
         networks = []
-        seen = {}
+        seen = set()
         for line in result.stdout.strip().splitlines():
             parts = line.split(":")
             if len(parts) < 4:
@@ -901,19 +1166,14 @@ def wifi_scan():
             ssid     = parts[1]
             signal   = parts[2]
             security = ":".join(parts[3:])
-            if not ssid:
+            if not ssid or ssid in seen:
                 continue
-            if ssid in seen:
-                if active == "yes":
-                    networks[seen[ssid]]["active"] = True
-                    networks[seen[ssid]]["signal"] = int(signal) if signal.isdigit() else 0
-                continue
-            seen[ssid] = len(networks)
+            seen.add(ssid)
             networks.append({
                 "ssid":     ssid,
                 "signal":   int(signal) if signal.isdigit() else 0,
                 "security": security.strip(),
-                "active":   active == "yes",
+                "active":   active in ("yes", "*"),
             })
         networks.sort(key=lambda x: x["signal"], reverse=True)
         return jsonify({"networks": networks})
@@ -940,6 +1200,7 @@ def wifi_connect():
             err = (result.stderr or result.stdout).strip()
             return jsonify({"success": False, "error": err})
     except subprocess.TimeoutExpired:
+        # Normal when switching networks — Pi drops the connection mid-request
         return jsonify({
             "success": True,
             "switched": True,
@@ -950,29 +1211,17 @@ def wifi_connect():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-@app.get("/logs-hub")
-def logs_hub():
-    return render_template("logs_hub.html")
-
-@app.get("/counter/log")
-def counter_log_page():
-    return render_template("log_viewer.html",
-        title="Flight Counter Log", data_url="/counter", mode="counter")
+@app.get("/display")
+def display_page():
+    from flask import make_response
+    resp = make_response(render_template("display.html"))
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    return resp
 
 @app.get("/logs")
 def logs_page():
     return render_template("logs.html")
-
-@app.get("/api/service-file")
-def api_service_file():
-    """Return the contents of the its-a-plane systemd service file."""
-    try:
-        path = "/etc/systemd/system/its-a-plane.service"
-        with open(path, "r") as f:
-            content = f.read()
-        return jsonify({"content": content, "path": path, "error": None})
-    except Exception as e:
-        return jsonify({"content": None, "path": None, "error": str(e)})
 
 @app.get("/api/logs")
 def api_logs():
@@ -985,11 +1234,49 @@ def api_logs():
             cmd += ["--since", since]
         else:
             cmd += ["-n", n]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         lines = result.stdout.splitlines()
         return jsonify({"lines": lines, "error": None})
     except Exception as e:
         return jsonify({"lines": [], "error": str(e)})
+
+@app.get("/api/service-file")
+def api_service_file():
+    """Return the contents of the its-a-plane systemd service file."""
+    try:
+        path = "/etc/systemd/system/its-a-plane.service"
+        with open(path, "r") as f:
+            content = f.read()
+        return jsonify({"content": content, "path": path, "error": None})
+    except Exception as e:
+        return jsonify({"content": None, "path": None, "error": str(e)})
+
+
+@app.get("/logs-hub")
+def logs_hub():
+    return render_template("logs_hub.html")
+
+@app.get("/unknowns")
+def unknowns_page():
+    return render_template("unknowns.html")
+
+@app.get("/api/unknowns")
+def api_unknowns():
+    try:
+        from utilities.unknowns import get_unknowns
+        return jsonify(get_unknowns())
+    except Exception as e:
+        return jsonify({"airlines": {}, "airports": {}, "aircraft": {}, "error": str(e)})
+
+@app.post("/api/unknowns/dismiss")
+def api_unknowns_dismiss():
+    data = request.get_json(force=True)
+    try:
+        from utilities.unknowns import dismiss
+        dismiss(data.get("category"), data.get("code"))
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
 
 
 if __name__ == "__main__":
