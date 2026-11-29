@@ -1,6 +1,36 @@
 ## Overview
 
-A passion project years in the making. The tracker runs as a system service on a Raspberry Pi driving a 64×32 RGB LED matrix and is configured entirely through a web UI. It shows the time, weather, moon phases, overhead flights, active alerts, and can track specific flights end-to-end. Multiple clocks in the same house sync intelligently so you're never burning duplicate API credits.
+A passion project years in the making. The tracker runs as a system service on a Raspberry Pi driving a 64×32 RGB LED matrix and is configured entirely through a web UI. It shows the time, weather, moon phases, overhead flights, active alerts, and can track specific flights end-to-end. Multiple clocks in the same house sync intelligently so you're never burning duplicate API credits. With all of the vibe coding flight trackers, I'm not sure how many people are still using this.
+
+---
+
+## What's New (November 2026)
+
+**Easier setup**
+- **One-command installer** — `setup/install.sh` does the whole install for you: packages, the matrix library, the bonnet, the panel test, the service, and everything below. If the Pi reboots or your SSH connection drops part-way, run it again and it picks up where it left off.
+- **WiFi setup hotspot** — if the clock can't find its WiFi (new router, moved house), it opens a **PlaneTracker-Setup** network and shows a QR code on the display. Scan it with your phone, pick your network, done.
+
+**Stability**
+- Memory leaks fixed — the clock no longer slowly fills up the Pi's RAM over days of running.
+- Compressed RAM swap instead of SD-card swap (what used to freeze Pi 3s), a hardware watchdog that reboots a frozen Pi, and logs that survive a reboot.
+- Optional network watchdog that restarts WiFi if it drops.
+- The airport and city databases now live on disk instead of in memory, and the web page runs inside the tracker instead of as a second program — both big memory savings on a Pi 3.
+
+**Tracked flights**
+- **Connecting trips** — track the first flight, then press **+ Leg** for each connection. The display shows "Leg 1/3" and moves to the next flight when each one lands.
+- Flights already in the air are picked up right away, and the picker lists the airborne flight plus upcoming departures of the same flight number so you can choose the right one.
+- Fixed a case where the route API sent the departure time of a different leg, which made the clock wait instead of tracking.
+- Over the ocean the display now names the sea or ocean the flight is crossing.
+
+**Alerts**
+- **Air quality (AQI)** — shows `AQI ###` when the air reaches Unhealthy. Works with no key; add a free AirNow key for EPA station readings.
+- The ISS alert now shows **ISS VIS** while the station is actually passing overhead.
+
+**Web page**
+- New **Unknowns** page (under Logs) listing airline, airport and aircraft codes the clock didn't recognise.
+- Color-coded CPU load and temperature on the config page.
+- Stats maps place airports more reliably when two airports share a code.
+- Bigger airline, airport and aircraft-type databases.
 
 ---
 
@@ -15,6 +45,26 @@ From this page you can:
 - **Mirror the clock display live** in your browser, with a pop-out option that floats always-on-top and is freely resizable — useful for keeping an eye on the display from another room or monitor
 
 > **Upgrading from an older version?** Make a copy of your existing config file before pulling, then use it to fill in the new config format.
+
+---
+
+## WiFi Setup Hotspot
+
+New router or moved house? If the Pi can't join any saved WiFi network within about 90 seconds of booting, it opens its own open network called **PlaneTracker-Setup** and the clock shows a setup screen. Join that network on your phone and a page pops up (or go to **http://10.42.0.1**) where you pick your new WiFi and type the password. The Pi connects and goes back to being a clock — no SD card or keyboard needed.
+
+---
+
+## Stability
+
+The clock is built to run for months without being touched:
+
+- **Compressed RAM swap** instead of swapping to the SD card, which is what used to freeze Pi 3s
+- **Hardware watchdog** — if the Pi ever hangs it reboots itself within about 15 seconds
+- **Network watchdog** (optional) — restarts WiFi if it drops and reboots if it's still offline after ~12 minutes
+- **Logs that survive a reboot**, so if something goes wrong you can see why
+- Memory leaks fixed, so it no longer slowly fills up the Pi's RAM
+
+The installer sets all of this up for you.
 
 ---
 
@@ -40,6 +90,7 @@ When enabled, the clock scales down and shows active alerts beneath it. All aler
 - **FAA Airport Alerts** — ground stops, departure delays, and more for major US airports
 - **NWS Weather Alerts** — real-time warnings for your local area
 - **ISS Pass-by Countdown** — live countdown when the ISS is minutes away from passing overhead (works anywhere)
+- **Air Quality (AQI)** — shows `AQI ###` when the air quality reaches Unhealthy (151+), colored by severity. Uses EPA AirNow station data if you add the free AirNow key, otherwise a free estimate from Open-Meteo (no key needed). US only; turns on and off with the NWS weather alerts
 
 ---
 
@@ -150,12 +201,7 @@ The web UI includes a stats dashboard showing real-time analytics: average daily
 
 ## System Service
 
-Run the tracker as a dedicated system service rather than via crontab:
-
-```bash
-sudo systemctl enable its-a-plane
-sudo systemctl start its-a-plane
-```
+The tracker runs as a dedicated system service rather than via crontab, so it starts on boot and restarts itself if it ever crashes. The installer sets this up; see **Useful commands** below to start, stop, or check on it.
 
 ---
 
@@ -253,8 +299,9 @@ Before starting the setup, sign up for the following APIs. The free tiers are su
 | **AirLabs** | Route & status data (1,000 free credits/mo) | [airlabs.co/signup](https://airlabs.co/signup) |
 | **FlightAware AeroAPI** | Route lookup fallback ($5 free credit/mo which is about 1,000 calls) | [flightaware.com/aeroapi/signup/personal](https://www.flightaware.com/aeroapi/signup/personal) |
 | **Flight Radar 24** | Route lookup fallback ($9 subscription a month but 30,000 calls.) | [fr24api.flightradar24.com/docs/getting-started](https://fr24api.flightradar24.com/docs/getting-started). |
+| **AirNow** *(optional)* | More accurate air quality (AQI) alerts from EPA stations — free. Without it the clock uses a free estimate instead | [docs.airnowapi.org/account/request](https://docs.airnowapi.org/account/request/) |
 
-Have these keys handy — you'll enter them in the config file during Step 13.
+Have these keys handy — you'll enter them on the Configuration page at the end of setup.
 
 Each provider offers free credits that the system will automatically rotate through before moving to the next tier. You can stack multiple keys from the same provider to extend your capacity.
 
@@ -273,24 +320,65 @@ Once you get your Raspberry Pi up and running, you can follow [this guide](https
 
 
 ### 1. Install Raspberry Pi OS Lite
-Using the official Raspberry Pi Imager, go to `Other` and select **Raspberry Pi OS 64-bit Lite** (the Pi Zero only supports 32-bit Lite). **Note:** These instructions are for **Bookworm** and **Trixie**.
+Using the official Raspberry Pi Imager, go to `Other` and select **Raspberry Pi OS 64-bit Lite** **Note:** These instructions are for **Trixie**.
 
 When using the Imager make sure these settings are selected to enable SSH and make sure your WiFi information is typed in EXACTLY or it won't connect when turned on.
 
-![edit](https://github.com/user-attachments/assets/3141a507-6746-4741-84ba-2c5a6f319004)
-![wifi](https://github.com/user-attachments/assets/0669de7a-cb9c-4c2a-9129-8b044c088f9f)
+<img width="667" height="469" alt="first" src="https://github.com/user-attachments/assets/08cc51c5-ff15-4de1-814f-fb626b7ebf7b" />
+<img width="674" height="468" alt="two" src="https://github.com/user-attachments/assets/1192a1cd-b434-46bb-bf80-1c05f5146497" />
+<img width="666" height="461" alt="three" src="https://github.com/user-attachments/assets/425fe577-0217-4d9e-98bf-8f00febf3ed4" />
+<img width="662" height="459" alt="four" src="https://github.com/user-attachments/assets/ec23eaa9-2d8a-46b5-8307-8360d8bc581e" />
 
 Make sure you select the correct timezone since that is what is displayed on the clock. You can always change it later.
-![ssh](https://github.com/user-attachments/assets/67d6fa8f-5ae3-4bf9-9f47-fbf78017ad78)
+
 
 ### 2. Connect via SSH
 I use **[MobaXterm](https://mobaxterm.mobatek.net/)** on Windows to SSH into the Pi since it allows you to see the folder structure and edit files directly without using the command prompt. After [SSH-ing into the Pi](https://www.fromdev.com/2025/04/how-to-ssh-into-raspberry-pi-a-step-by-step-guide.html), proceed with the following steps.
 
-### 3. Install prerequisites and build the RGB Matrix library
+### 3. Run the installer
+
+You can solder a bridge between GPIO 4 and 18 on the bonnet to enable PWM for less screen flicker and smoother scrolling. It is optional — it will work without the bridge. Do it before running the installer if you want it.
+
+Copy and paste these two commands:
+
+```bash
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/c0wsaysmoo/plane-tracker-rgb-pi ~/plane-tracker-rgb-pi && bash ~/plane-tracker-rgb-pi/its-a-plane-python/setup/install.sh
+```
+
+The installer does every step of the manual install below for you. It takes a while on a Pi 3 — building the matrix library is the slow part. It will stop and ask you a few things:
+
+- **The Adafruit bonnet script:** choose **Bonnet** (option 1), **Quality** if you soldered the bridge or **Convenience** if not, and **2** for the dedicated core.
+- **Panel test:** it shows a test pattern for 15 seconds. You're looking for a yellow happy face with HELLO in green and WORLD in red (red and blue swapped is fine — you can fix that on the config page). If only part of the panel lights up or it's garbled, power off, reseat the bonnet and run the installer again.
+- **Run inside tmux:** say yes. The install takes a while, and this keeps it running even if your SSH connection drops.
+- **Network watchdog:** say yes unless you have a reason not to.
+- **Reboot** at the end: say yes.
+
+If your SSH connection drops or the Pi reboots part-way through (the bonnet script may ask to), SSH back in and run:
+
+```bash
+bash ~/plane-tracker-rgb-pi/its-a-plane-python/setup/install.sh
+```
+
+(or `bash ~/its-a-plane-python/setup/install.sh` once the files have been moved). If the install is still running it reconnects you to it; otherwise it skips everything that's already done and carries on.
+
+### 4. Fill in the Config file
+
+Once the Pi is back up, go to **http://hostname.local:8080** in a browser connected to the same network and click on "Configuration". Fill it in, save and reboot. Remember that "hostname" is the name of your Pi (not your username). If you soldered the PWM bridge, tick **HAT PWM Enabled**.
+
+That's it. (Hopefully)
+
+---
+
+## Manual install
+
+Only needed if the installer doesn't work for you. These are the same steps the installer runs.
+
+### M1. Install prerequisites and build the RGB Matrix library
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y git python3-dev python3-pip python3-pillow cython3 python3-setuptools build-essential
+sudo apt-get install -y git python3-dev python3-pip python3-venv python3-pillow cython3 python3-setuptools build-essential
 ```
 
 Clone and build hzeller's library:
@@ -300,7 +388,8 @@ git clone https://github.com/hzeller/rpi-rgb-led-matrix.git
 cd rpi-rgb-led-matrix
 make
 ```
-### 4. Increase swap size (Pi 3 only)
+
+### M2. Increase swap size (Pi 3 only)
 
 The wheel compilation requires more memory than the Pi 3's 1GB provides. Without this it will crash mid-install.
 
@@ -320,16 +409,9 @@ sudo dphys-swapfile setup
 sudo dphys-swapfile swapon
 ```
 
-Verify with `free -h` — you should see ~512MB (or more) under Swap. You can disable swap after installation is complete to reduce SD card wear:
+Verify with `free -h` — you should see ~512MB (or more) under Swap. Leave it on for now: step M14 replaces it with compressed RAM swap, which is easier on the SD card.
 
-```bash
-sudo dphys-swapfile swapoff
-sudo systemctl disable dphys-swapfile
-```
-
-### 5. Install the Adafruit RGB Matrix Bonnet
-
-You can solder a bridge between GPIO 4 and 18 to enable PWM for less screen flicker and smoother scrolling. It is optional — it will work without the bridge.
+### M3. Install the Adafruit RGB Matrix Bonnet
 
 Install the Python installer dependency and run the Adafruit setup script:
 
@@ -357,15 +439,18 @@ cd ~ && python3 -c "import rgbmatrix; print('ok')"
 
 You should see `ok` printed. If not, do not continue.
   
-### 6. Test the panel
+### M4. Test the panel
 
 **Test to make sure the panel works before doing anything else.** You're looking for a "HELLO WORLD" yellow happy face, with HELLO in green and WORLD in red (depending on the panel, instead of RGB it's RBG. You can fix this in the config page later if the colors are inverted). If it's only partially displaying or showing colors in the wrong place, reattach the bonnet to the Pi. Do not continue unless the test runs perfectly.
 
 ```bash
+sudo chown -R $(whoami): ~/rpi-rgb-led-matrix
 cd ~/rpi-rgb-led-matrix/examples-api-use
 make
 ls -l demo
 ```
+
+(The `chown` is needed because the bonnet script in M3 runs as root and leaves the folder owned by root.)
 
 If you did **not** solder:
 ```bash
@@ -377,14 +462,14 @@ If you **did** solder:
 sudo ./demo -D 1 runtext.ppm --led-rows=32 --led-cols=64 --led-limit-refresh=60 --led-slowdown-gpio=2 --led-gpio-mapping=adafruit-hat-pwm
 ```
 
-### 7. Git the tracker
+### M5. Git the tracker
 
 Clone the tracker:
 ```
 cd ~
 git clone https://github.com/c0wsaysmoo/plane-tracker-rgb-pi
 ```
-If the bridge on the bonnet is soldered, you'll need to set HAT_PWM_ENABLED=True in the config file. It's False by default
+If the bridge on the bonnet is soldered, you'll need to tick HAT PWM Enabled on the config page. It's off by default.
 
 After cloning the files, move everything to the main folder, as some files need to be in /home/path/ rather than /home/path/plane-tracker-rgb-pi/ You'll need to combine the two logos folders since Github only allows 1,000 files per folder so I had to split them.
 ```
@@ -395,7 +480,7 @@ mv ~/logo2/* ~/logos/
 rmdir ~/logo ~/logo2
 ```
 
-# 8. Install Python dependencies
+### M6. Install Python dependencies
 
 ```
 pip install pytz requests beautifulsoup4 folium selenium pillow flask ephem --break-system-packages
@@ -411,19 +496,22 @@ If **Trixie**
 sudo setcap 'cap_sys_nice=eip' /usr/bin/python3.13
 ```
 
-# 9. Make the Script Executable
+### M7. Make the Script Executable
 
 ```
 chmod +x ~/its-a-plane-python/its-a-plane.py
 ```
 
-# 10. Run the Script
+### M8. Run the Script
 Test the script manually by running
 
 ```
 ~/its-a-plane-python/its-a-plane.py
 ```
-# 11. Find your project path
+
+Press `Ctrl+C` to stop it once you've seen it start.
+
+### M9. Find your project path
 
 Open a terminal on your Pi and run:
 
@@ -434,9 +522,7 @@ pwd
 
 Copy the path it shows — you'll need it in the next step. It will look something like `/home/pi/its-a-plane-python` or `/home/flight/its-a-plane-python`.
 
----
-
-# 12. Create the service file
+### M10. Create the service file
 
 Run these commands **from inside your project folder** (after the `cd` above):
 
@@ -460,9 +546,7 @@ EOF
 
 > ⚠️ **Important:** Run the `cd` command first or the paths will be wrong!
 
----
-
-# 13. Install and start the service
+### M11. Install and start the service
 
 ```bash
 sudo cp /tmp/its-a-plane.service /etc/systemd/system/
@@ -477,24 +561,49 @@ Check it's running:
 sudo systemctl status its-a-plane
 ```
 
-You should see `Active: active (running)` in green. If it shows an error, jump to the Troubleshooting section below.
+You should see `Active: active (running)` in green. If it shows an error, check the logs with the commands under **Useful commands** below.
 
----
-
-
-# 14. Fill in the Config file.
-
-You can only do so **IF** the clock is running. So start it and then in a broswer connected to the network go to http://hostname.local:8080 and click on "Configuration" After you fill in the config file save and reboot. Remember that "hostname" is the name of your PI (not your username)
-
-# 15. Enable the web UI restart button
+### M12. Enable the web UI restart button
 
 If you want the **Restart App** button and the WiFi settings in the web config page to work, your user needs permission to run those commands without a password. Run this one command:
 
 ```bash
-echo "$(whoami) ALL=(ALL) NOPASSWD: /bin/systemctl restart its-a-plane, /usr/bin/nmcli" | sudo tee /etc/sudoers.d/its-a-plane && sudo chmod 440 /etc/sudoers.d/its-a-plane && sudo visudo -c
+echo "$(whoami) ALL=(ALL) NOPASSWD: /bin/systemctl restart its-a-plane, /usr/bin/systemctl restart its-a-plane, /usr/bin/nmcli" | sudo tee /etc/sudoers.d/its-a-plane && sudo chmod 440 /etc/sudoers.d/its-a-plane && sudo visudo -c
 ```
 
 It fills in your username automatically. You should see a line ending in `parsed OK`. Now the web UI restart button will work.
+
+### M13. WiFi setup hotspot
+
+Sets up the **PlaneTracker-Setup** network described above, so you can change WiFi without plugging anything in:
+
+```bash
+sudo bash ~/its-a-plane-python/setup/install_wifi_setup.sh
+```
+
+### M14. Stability hardening
+
+Switches to compressed RAM swap (and turns off the SD-card swap from step M2), turns on the hardware watchdog, and keeps logs across reboots:
+
+```bash
+sudo bash ~/its-a-plane-python/setup/harden.sh
+```
+
+Optional network watchdog — restarts WiFi if it drops and reboots if the Pi is still offline after ~12 minutes:
+
+```bash
+echo "*/3 * * * * root /bin/bash $HOME/its-a-plane-python/setup/netwatch.sh" | sudo tee /etc/cron.d/its-a-plane-netwatch
+```
+
+Then reboot:
+
+```bash
+sudo reboot
+```
+
+### M15. Fill in the Config file
+
+Same as step 4 above: go to http://hostname.local:8080, click "Configuration", fill it in, save and reboot.
 
 ---
 
@@ -509,6 +618,9 @@ It fills in your username automatically. You should see a line ending in `parsed
 | Watch live logs | `sudo journalctl -u its-a-plane -f` |
 | See last 50 log lines | `sudo journalctl -u its-a-plane -n 50` |
 | See logs since last crash | `sudo journalctl -u its-a-plane -b` |
+| See the logs from before the last reboot | `sudo journalctl -u its-a-plane -b -1` |
+| Health check (memory, swap, watchdog) | `sudo bash ~/its-a-plane-python/setup/memcheck.sh` |
+| WiFi setup hotspot logs | `sudo journalctl -u wifi-setup -b` |
 
 ---
 Optional: Add a Power Button
