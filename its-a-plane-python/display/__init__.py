@@ -16,6 +16,7 @@ from scenes.date import DateScene
 from scenes.trackedroute import TrackedRouteScene
 from scenes.trackedprogress import TrackedProgressScene
 from scenes.trackedstats import TrackedStatsScene
+from scenes.wifisetup import WifiSetupScene
 
 from rgbmatrix import graphics
 from rgbmatrix import RGBMatrix, RGBMatrixOptions
@@ -40,7 +41,10 @@ try:
         NIGHT_START,
         NIGHT_END,
         NIGHT_BRIGHTNESS,
+        LED_RGB_SEQUENCE,
     )
+    if LED_RGB_SEQUENCE not in {"RGB", "RBG", "GRB", "GBR", "BRG", "BGR"}:
+        LED_RGB_SEQUENCE = "RGB"
     NIGHT_START = datetime.strptime(NIGHT_START, "%H:%M")
     NIGHT_END = datetime.strptime(NIGHT_END, "%H:%M")
 
@@ -49,6 +53,7 @@ except (ModuleNotFoundError, NameError):
     GPIO_SLOWDOWN = 1
     HAT_PWM_ENABLED = True
     NIGHT_BRIGHTNESS = False
+    LED_RGB_SEQUENCE = "RGB"
 
 
 def adjust_brightness(matrix):
@@ -81,6 +86,7 @@ class Display(
     TrackedProgressScene,
     TrackedStatsScene,
     DateScene,
+    WifiSetupScene,
     Animator,
 ):
     def __init__(self):
@@ -95,7 +101,7 @@ class Display(
         options.pwm_bits = 11
         options.brightness = BRIGHTNESS
         options.pwm_lsb_nanoseconds = 160
-        options.led_rgb_sequence = "RGB"
+        options.led_rgb_sequence = LED_RGB_SEQUENCE
         options.pixel_mapper_config = ""
         options.show_refresh_rate = 0
         options.gpio_slowdown = GPIO_SLOWDOWN
@@ -165,6 +171,8 @@ class Display(
 
     @Animator.KeyFrame.add(1)
     def sync(self, count):
+        if self.wifi_setup_active:
+            return  # WifiSetupScene is driving the screen
         _ = self.matrix.SwapOnVSync(self.canvas)
         adjust_brightness(self.matrix)
 
