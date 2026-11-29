@@ -1,7 +1,7 @@
 from utilities.animator import Animator
 from setup import colours, fonts
 from rgbmatrix import graphics
-from config import DISTANCE_UNITS
+from config import DISTANCE_UNITS, display_airport_code
 
 try:
     from config import JOURNEY_CODE_SELECTED
@@ -42,8 +42,8 @@ class JourneyScene(object):
         if len(self._data) == 0:
             return
 
-        origin = self._data[self._data_index]["origin"]
-        destination = self._data[self._data_index]["destination"]
+        origin = display_airport_code(self._data[self._data_index]["origin"])
+        destination = display_airport_code(self._data[self._data_index]["destination"])
 
         dist_origin = self._data[self._data_index]["distance_origin"]
         dist_destination = self._data[self._data_index]["distance_destination"]
@@ -187,13 +187,7 @@ class JourneyScene(object):
         distance_origin = int(self._data[self._data_index]["distance_origin"])
         distance_destination = int(self._data[self._data_index]["distance_destination"])
 
-        if distance_origin == 0 and distance_destination == 0:
-            for _ in range(ARROW_WIDTH):
-                graphics.DrawLine(self.canvas, x, y1, x, y2, ARROW_COLOUR)
-                x += 1
-                y1 += 1
-                y2 -= 1
-        elif distance_origin == 0 or distance_destination == 0:
+        if distance_origin == 0 or distance_destination == 0:
             for _ in range(ARROW_WIDTH):
                 graphics.DrawLine(self.canvas, x, y1, x, y2, ARROW_COLOUR)
                 x += 1

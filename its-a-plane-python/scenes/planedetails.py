@@ -10,7 +10,9 @@ ALTITUDE_COLOUR       = colours.LIGHT_PINK
 CLIMB_COLOUR          = colours.LIGHT_GREEN
 DESCEND_COLOUR        = colours.LIGHT_LIGHT_RED
 PLANE_DISTANCE_FROM_TOP = 31
-PLANE_TEXT_HEIGHT = 6
+# Must cover the full font ascent (5x8.bdf FONT_ASCENT = 7); a value of 6 left
+# the glyph top row (y=24) uncleared, so tall glyphs like "@" left a 1px streak.
+PLANE_TEXT_HEIGHT = 7
 PLANE_FONT = fonts.small
 
 _HEADING_ARROWS = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"]

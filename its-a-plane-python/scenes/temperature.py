@@ -60,8 +60,8 @@ class TemperatureScene(object):
             (self._cached_temp is None and (self._last_updated is None or seconds_since_update >= retry_interval_on_error))
         )
 
-        # Force redraw if switching back to scene and cached temp exists
-        force_draw = self._redraw_temp or (self._cached_temp is not None)
+        # Redraw only when flagged (scene switch, night transition) — not every tick
+        force_draw = self._redraw_temp
 
         if need_fetch or force_draw:
             # Use cached values if present and not fetching

@@ -4,14 +4,14 @@ from setup import colours, fonts, screen
 from rgbmatrix import graphics
 
 # Setup
-FLIGHT_NO_DISTANCE_FROM_TOP = 24
-FLIGHT_NO_TEXT_HEIGHT = 8  # based on font size
+FLIGHT_NO_DISTANCE_FROM_TOP = 23
+FLIGHT_NO_TEXT_HEIGHT = 7  # based on font size
 FLIGHT_NO_FONT = fonts.small
 
 FLIGHT_NUMBER_ALPHA_COLOUR = colours.LIGHT_PURPLE
 FLIGHT_NUMBER_NUMERIC_COLOUR = colours.LIGHT_ORANGE
 
-DATA_INDEX_POSITION = (52, 24)
+DATA_INDEX_POSITION = (52, 23)
 DATA_INDEX_TEXT_HEIGHT = 7
 DATA_INDEX_FONT = fonts.extrasmall
 
@@ -52,17 +52,13 @@ class FlightDetailsScene(object):
 
         if callsign and callsign != "N/A":
             airline = self._data[self._data_index]["airline"]
-
-            # For private flights keep the full registration; for airlines strip the ICAO prefix
-            if airline == "Private":
-                flight_no = callsign
-            elif owner_icao and callsign.startswith(owner_icao):
-                flight_no = callsign[len(owner_icao):]
+            # Only strip the ICAO prefix when an airline name is shown in its place
+            if airline and owner_icao and callsign.startswith(owner_icao):
+                flight_no = f"{airline} {callsign[len(owner_icao):]}"
+            elif airline:
+                flight_no = f"{airline} {callsign}"
             else:
                 flight_no = callsign
-
-            if airline:
-                flight_no = f"{airline} {flight_no}"
 
             for ch in flight_no:
                 ch_length = graphics.DrawText(

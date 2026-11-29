@@ -2,6 +2,7 @@ from PIL import Image
 from utilities.animator import Animator
 from setup import colours, fonts, screen
 from rgbmatrix import graphics
+from config import display_airport_code
 
 LINE1_Y       = 19
 FONT          = fonts.small
@@ -92,8 +93,8 @@ class TrackedRouteScene(object):
         # Extract just the numeric part e.g. "UA1583" -> "1583"
         flight_num   = ''.join(ch for ch in number if ch.isnumeric())
         display_name = f"{airline_name} {flight_num}".strip() if airline_name else number
-        origin       = tracked.get("origin", "???")
-        destination  = tracked.get("destination", "???")
+        origin       = display_airport_code(tracked.get("origin", "???"))
+        destination  = display_airport_code(tracked.get("destination", "???"))
         airline_icao = tracked.get("callsign", "")[:3]
 
         # Cache logo — only reload if airline changed
@@ -127,6 +128,9 @@ class TrackedRouteScene(object):
         chars.append((" \u2192 ", ARROW_COLOUR))
         for ch in destination:
             chars.append((ch, destination_colour))
+        if tracked.get("legs"):
+            for ch in f"  Leg {tracked.get('leg', 1)}/{tracked['legs']}":
+                chars.append((ch, colours.LIGHT_GREY))
 
         # Clear row
         self.draw_square(0, LINE1_Y - LOGO_SIZE + 1, screen.WIDTH, LINE1_Y, colours.BLACK)

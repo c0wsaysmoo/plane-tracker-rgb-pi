@@ -88,6 +88,11 @@ _ALERT_COLOURS = {
     "orange": colours.LIGHT_ORANGE,
     "yellow": colours.YELLOW,
     "white":  colours.WHITE,
+    # AQI bands (IQAir/EPA)
+    "light_orange":    colours.LIGHT_ORANGE,
+    "light_red":       colours.LIGHT_RED,
+    "light_purple":    colours.LIGHT_PURPLE,
+    "hazardous_mauve": colours.HAZARDOUS_MAUVE,
 }
 
 # Convert NIGHT_START and NIGHT_END to datetime objects

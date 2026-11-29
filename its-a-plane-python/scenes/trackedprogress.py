@@ -14,10 +14,15 @@ NIGHT_END_TIME   = datetime.strptime(NIGHT_END,   "%H:%M")
 
 
 def _calc_progress(data):
+    # If on the ground after being tracked airborne, pin to 100%
+    if data.get("on_ground"):
+        return 1.0
     dist_remaining = data.get("dist_remaining")
     total_distance = data.get("total_distance")
     if dist_remaining is None or not total_distance or total_distance <= 0:
         return 0.0
+    if dist_remaining <= 0:
+        return 1.0
     dist_flown = total_distance - dist_remaining
     return max(0.0, min(1.0, dist_flown / total_distance))
 
