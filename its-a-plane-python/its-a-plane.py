@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import subprocess
+import threading
 import os
 import json
 import sys
@@ -121,11 +121,24 @@ if __name__ == "__main__":
     # Ensure config files exist before anything else loads
     _ensure_config()
 
-    # Build path to web/apppublic.py
-    app_path = os.path.join(base_dir, "web", "apppublic.py")
+    sys.path.insert(0, base_dir)
 
-    # Start Flask server in background
-    subprocess.Popen(["python3", app_path])
+    # Build/open the airports and cities SQLite databases now, while still
+    # root: the LED matrix drops privileges later, after which new files
+    # can't be created. The first run converts the JSON files (~30 s on a Pi 3).
+    try:
+        from utilities import airports as _airports, landmarks as _landmarks
+        _airports.preload()
+        _landmarks.preload()
+    except Exception as e:
+        print(f"[Startup] Geo database preload failed: {e}")
+
+    # Start the web UI in a background thread of this process (one Python
+    # process instead of two — saves ~30 MB on a Pi 3; logs go to the journal)
+    from web.apppublic import app as _flask_app
+    def _run_flask():
+        _flask_app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False)
+    threading.Thread(target=_run_flask, daemon=True).start()
 
     # Start display loop
     from display import Display

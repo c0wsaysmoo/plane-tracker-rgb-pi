@@ -1680,7 +1680,7 @@
     ]
   },
   "P28B": {
-    "name": "Piper PA-28Â (above 200Â hp)",
+    "name": "Piper PA-28\u00c2\u00a0(above 200\u00c2\u00a0hp)",
     "short_codes": []
   },
   "P28R": {
@@ -1946,6 +1946,340 @@
   },
   "ZZZZ": {
     "name": "0-Engine Aircraft",
+    "short_codes": []
+  },
+  "G450": {
+    "name": "Gulfstream G450",
+    "short_codes": []
+  },
+  "C180": {
+    "name": "Cessna 180 Skywagon",
+    "short_codes": []
+  },
+  "G150": {
+    "name": "Gulfstream G150",
+    "short_codes": []
+  },
+  "G300": {
+    "name": "Gulfstream G300",
+    "short_codes": []
+  },
+  "ST75": {
+    "name": "Boeing/Stearman Model 75 Kaydet",
+    "short_codes": []
+  },
+  "C421": {
+    "name": "Cessna 421 Golden Eagle",
+    "short_codes": []
+  },
+  "LJ55": {
+    "name": "Learjet 55",
+    "short_codes": []
+  },
+  "LJ70": {
+    "name": "Learjet 70",
+    "short_codes": []
+  },
+  "M600": {
+    "name": "Piper M600 / SLS",
+    "short_codes": []
+  },
+  "TBM9": {
+    "name": "Daher TBM 900/910/930/940/960",
+    "short_codes": []
+  },
+  "SW4": {
+    "name": "Fairchild Swearingen Metroliner",
+    "short_codes": []
+  },
+  "CL2P": {
+    "name": "Canadair CL-215",
+    "short_codes": []
+  },
+  "P8": {
+    "name": "Boeing P-8 Poseidon",
+    "short_codes": []
+  },
+  "V22": {
+    "name": "Bell Boeing V-22 Osprey",
+    "short_codes": []
+  },
+  "C212": {
+    "name": "CASA C-212 Aviocar",
+    "short_codes": []
+  },
+  "BE9L": {
+    "name": "Beechcraft King Air 90",
+    "short_codes": []
+  },
+  "CL61": {
+    "name": "Bombardier Challenger 600/601",
+    "short_codes": []
+  },
+  "P212": {
+    "name": "Tecnam P-2012 Traveller",
+    "short_codes": []
+  },
+  "NAVI": {
+    "name": "North American / Ryan Navion",
+    "short_codes": []
+  },
+  "P32R": {
+    "name": "Piper PA-32R Saratoga/Lance",
+    "short_codes": []
+  },
+  "T6": {
+    "name": "Raytheon/Beechcraft T-6 Texan II",
+    "short_codes": []
+  },
+  "P180": {
+    "name": "Piaggio P.180 Avanti",
+    "short_codes": []
+  },
+  "AS3B": {
+    "name": "Aerospatiale AS332L2 Super Puma Mk2",
+    "short_codes": []
+  },
+  "UH1": {
+    "name": "Bell UH-1 Iroquois",
+    "short_codes": []
+  },
+  "KC46": {
+    "name": "Boeing KC-46 Pegasus",
+    "short_codes": []
+  },
+  "ASTR": {
+    "name": "IAI 1125 Astra",
+    "short_codes": []
+  },
+  "A400": {
+    "name": "Airbus A400M Atlas",
+    "short_codes": []
+  },
+  "A119": {
+    "name": "Agusta A119 Koala",
+    "short_codes": []
+  },
+  "HA4T": {
+    "name": "Hawker Beechcraft 4000",
+    "short_codes": []
+  },
+  "G350": {
+    "name": "Gulfstream G350",
+    "short_codes": []
+  },
+  "EC45": {
+    "name": "Eurocopter EC145 / Airbus H145",
+    "short_codes": []
+  },
+  "DA40": {
+    "name": "Diamond DA40 Diamond Star",
+    "short_codes": []
+  },
+  "AT73": {
+    "name": "ATR 72-200",
+    "short_codes": []
+  },
+  "C177": {
+    "name": "Cessna 177 Cardinal",
+    "short_codes": []
+  },
+  "AEST": {
+    "name": "Ted Smith Aerostar 600",
+    "short_codes": []
+  },
+  "M20P": {
+    "name": "Mooney M20P",
+    "short_codes": []
+  },
+  "C150": {
+    "name": "Cessna 150",
+    "short_codes": []
+  },
+  "BE9T": {
+    "name": "Beechcraft King Air F90",
+    "short_codes": []
+  },
+  "P46T": {
+    "name": "Piper PA-46-500TP Malibu Meridian",
+    "short_codes": []
+  },
+  "C425": {
+    "name": "Cessna 425 Conquest I",
+    "short_codes": []
+  },
+  "DA42": {
+    "name": "Diamond DA42 Twin Star",
+    "short_codes": []
+  },
+  "TEX2": {
+    "name": "Beechcraft T-6C Texan II",
+    "short_codes": []
+  },
+  "EC30": {
+    "name": "Eurocopter EC130",
+    "short_codes": []
+  },
+  "BE36": {
+    "name": "Beechcraft Bonanza 36 (A36/G36)",
+    "short_codes": []
+  },
+  "E3TF": {
+    "name": "Boeing E-3A Sentry (AWACS)",
+    "short_codes": []
+  },
+  "F9LX": {
+    "name": "Dassault Falcon 900LX",
+    "short_codes": []
+  },
+  "G100": {
+    "name": "Gulfstream G100 (IAI Astra)",
+    "short_codes": []
+  },
+  "GALX": {
+    "name": "Gulfstream G200 (IAI Galaxy)",
+    "short_codes": []
+  },
+  "M20T": {
+    "name": "Mooney M20K 231 (Turbo)",
+    "short_codes": []
+  },
+  "SF50": {
+    "name": "Cirrus Vision SF50",
+    "short_codes": []
+  },
+  "A139": {
+    "name": "AgustaWestland AW139",
+    "short_codes": []
+  },
+  "AS55": {
+    "name": "Airbus Helicopters AS355 Ecureuil 2",
+    "short_codes": []
+  },
+  "B36T": {
+    "name": "Beechcraft Bonanza 36 Turbine",
+    "short_codes": []
+  },
+  "BE10": {
+    "name": "Beechcraft King Air 100",
+    "short_codes": []
+  },
+  "BE95": {
+    "name": "Beechcraft 95 Travel Air",
+    "short_codes": []
+  },
+  "C27J": {
+    "name": "Alenia C-27J Spartan",
+    "short_codes": []
+  },
+  "C303": {
+    "name": "Cessna T303 Crusader",
+    "short_codes": []
+  },
+  "C310": {
+    "name": "Cessna 310",
+    "short_codes": []
+  },
+  "C340": {
+    "name": "Cessna 340",
+    "short_codes": []
+  },
+  "C501": {
+    "name": "Cessna Citation I/SP",
+    "short_codes": []
+  },
+  "C82S": {
+    "name": "Cessna T182 Turbo Skylane",
+    "short_codes": []
+  },
+  "CH60": {
+    "name": "Zenith CH 601 Zodiac",
+    "short_codes": []
+  },
+  "CL4T": {
+    "name": "Canadair CL-415 / DHC-515",
+    "short_codes": []
+  },
+  "COL4": {
+    "name": "Cessna 400 Corvalis TT",
+    "short_codes": []
+  },
+  "CVLT": {
+    "name": "Convair CV-580",
+    "short_codes": []
+  },
+  "DA62": {
+    "name": "Diamond DA62",
+    "short_codes": []
+  },
+  "DC3T": {
+    "name": "Basler BT-67 (Turbine DC-3)",
+    "short_codes": []
+  },
+  "DH3T": {
+    "name": "de Havilland Canada DHC-3T Turbo Otter",
+    "short_codes": []
+  },
+  "E140": {
+    "name": "Embraer ERJ-140",
+    "short_codes": [
+      "ER4"
+    ]
+  },
+  "FA62": {
+    "name": "Fairchild PT-19 Cornell",
+    "short_codes": []
+  },
+  "G400": {
+    "name": "Gulfstream G400",
+    "short_codes": []
+  },
+  "H47": {
+    "name": "Boeing CH-47 Chinook",
+    "short_codes": []
+  },
+  "H64": {
+    "name": "Boeing AH-64 Apache",
+    "short_codes": []
+  },
+  "K35T": {
+    "name": "Boeing KC-135T Stratotanker",
+    "short_codes": []
+  },
+  "MRF1": {
+    "name": "Dassault Mirage F1",
+    "short_codes": []
+  },
+  "PA24": {
+    "name": "Piper PA-24 Comanche",
+    "short_codes": []
+  },
+  "PA32": {
+    "name": "Piper PA-32 Cherokee Six / Saratoga",
+    "short_codes": []
+  },
+  "RV14": {
+    "name": "Van's RV-14",
+    "short_codes": []
+  },
+  "RV7": {
+    "name": "Van's RV-7",
+    "short_codes": []
+  },
+  "SW3": {
+    "name": "Swearingen Merlin III",
+    "short_codes": []
+  },
+  "T38": {
+    "name": "Northrop T-38 Talon",
+    "short_codes": []
+  },
+  "TBM7": {
+    "name": "Socata TBM 700",
+    "short_codes": []
+  },
+  "YK52": {
+    "name": "Yakovlev Yak-52",
     "short_codes": []
   }
 }

@@ -434,11 +434,6 @@
     "lon": -76.44881,
     "name": "Hampton Roads Executive Airport"
   },
-  "PVG": {
-    "lat": 36.780391,
-    "lon": -76.44881,
-    "name": "Hampton Roads Executive Airport"
-  },
   "QQB": {
     "lat": 29.0557,
     "lon": -80.948898,
@@ -688,5 +683,630 @@
     "lat": 33.202,
     "lon": -97.1991,
     "name": "Denton Enterprise Airport"
+  },
+  "QSI": {
+    "lat": 37.4065018,
+    "lon": -77.5250015,
+    "name": "Richmond Chesterfield County Airport"
+  },
+  "KFCI": {
+    "lat": 37.4065018,
+    "lon": -77.5250015,
+    "name": "Richmond Chesterfield County Airport"
+  },
+  "FCI": {
+    "lat": 37.4065018,
+    "lon": -77.5250015,
+    "name": "Richmond Chesterfield County Airport"
+  },
+  "KJPX": {
+    "lat": 40.95942,
+    "lon": -72.25167,
+    "name": "Town of East Hampton Airport"
+  },
+  "JPX": {
+    "lat": 40.95942,
+    "lon": -72.25167,
+    "name": "Town of East Hampton Airport"
+  },
+  "QND": {
+    "lat": 43.742297,
+    "lon": -111.097928,
+    "name": "Driggs-Reed Memorial Airport"
+  },
+  "KDIJ": {
+    "lat": 43.742297,
+    "lon": -111.097928,
+    "name": "Driggs-Reed Memorial Airport"
+  },
+  "DIJ": {
+    "lat": 43.742297,
+    "lon": -111.097928,
+    "name": "Driggs-Reed Memorial Airport"
+  },
+  "QTI": {
+    "lat": 42.554131,
+    "lon": -71.759003,
+    "name": "Fitchburg Municipal Airport"
+  },
+  "KFIT": {
+    "lat": 42.554131,
+    "lon": -71.759003,
+    "name": "Fitchburg Municipal Airport"
+  },
+  "FIT": {
+    "lat": 42.554131,
+    "lon": -71.759003,
+    "name": "Fitchburg Municipal Airport"
+  },
+  "QSK": {
+    "lat": 28.473367,
+    "lon": -82.454458,
+    "name": "Brooksville-Tampa Bay Regional Airport"
+  },
+  "KBKV": {
+    "lat": 28.473367,
+    "lon": -82.454458,
+    "name": "Brooksville-Tampa Bay Regional Airport"
+  },
+  "BKV": {
+    "lat": 28.473367,
+    "lon": -82.454458,
+    "name": "Brooksville-Tampa Bay Regional Airport"
+  },
+  "QST": {
+    "lat": 41.4148056,
+    "lon": -96.1089722,
+    "name": "Blair Executive Airport"
+  },
+  "KBTA": {
+    "lat": 41.4148056,
+    "lon": -96.1089722,
+    "name": "Blair Executive Airport"
+  },
+  "BTA": {
+    "lat": 41.4148056,
+    "lon": -96.1089722,
+    "name": "Blair Executive Airport"
+  },
+  "QTP": {
+    "lat": 32.5106,
+    "lon": -83.7673,
+    "name": "Perry-Houston County Airport"
+  },
+  "KPXE": {
+    "lat": 32.5106,
+    "lon": -83.7673,
+    "name": "Perry-Houston County Airport"
+  },
+  "PXE": {
+    "lat": 32.5106,
+    "lon": -83.7673,
+    "name": "Perry-Houston County Airport"
+  },
+  "QTB": {
+    "lat": 42.739,
+    "lon": -86.1047,
+    "name": "West Michigan Regional Airport"
+  },
+  "KBIV": {
+    "lat": 42.739,
+    "lon": -86.1047,
+    "name": "West Michigan Regional Airport"
+  },
+  "BIV": {
+    "lat": 42.739,
+    "lon": -86.1047,
+    "name": "West Michigan Regional Airport"
+  },
+  "QSG": {
+    "lat": 45.422,
+    "lon": -84.908,
+    "name": "Harbor Springs Airport"
+  },
+  "KMGN": {
+    "lat": 45.422,
+    "lon": -84.908,
+    "name": "Harbor Springs Airport"
+  },
+  "MGN": {
+    "lat": 45.422,
+    "lon": -84.908,
+    "name": "Harbor Springs Airport"
+  },
+  "QQV": {
+    "lat": 34.1205,
+    "lon": -84.8425,
+    "name": "Cartersville Airport"
+  },
+  "KVPC": {
+    "lat": 34.1205,
+    "lon": -84.8425,
+    "name": "Cartersville Airport"
+  },
+  "VPC": {
+    "lat": 34.1205,
+    "lon": -84.8425,
+    "name": "Cartersville Airport"
+  },
+  "QTF": {
+    "lat": 33.3543,
+    "lon": -84.5698,
+    "name": "Atlanta Regional Airport-Falcon Field"
+  },
+  "KFFC": {
+    "lat": 33.3543,
+    "lon": -84.5698,
+    "name": "Atlanta Regional Airport-Falcon Field"
+  },
+  "FFC": {
+    "lat": 33.3543,
+    "lon": -84.5698,
+    "name": "Atlanta Regional Airport-Falcon Field"
+  },
+  "KDJT": {
+    "lat": 26.6831,
+    "lon": -80.0956,
+    "name": "President Donald J. Trump International Airport"
+  },
+  "QQM": {
+    "lat": 41.9399,
+    "lon": -83.4347,
+    "name": "Monroe Custer Airport"
+  },
+  "KTTF": {
+    "lat": 41.9399,
+    "lon": -83.4347,
+    "name": "Monroe Custer Airport"
+  },
+  "TTF": {
+    "lat": 41.9399,
+    "lon": -83.4347,
+    "name": "Monroe Custer Airport"
+  },
+  "QUA": {
+    "lat": 51.1522,
+    "lon": -1.7474,
+    "name": "MOD Boscombe Down"
+  },
+  "EGDM": {
+    "lat": 51.1522,
+    "lon": -1.7474,
+    "name": "MOD Boscombe Down"
+  },
+  "QNM": {
+    "lat": 34.7335,
+    "lon": -76.6606,
+    "name": "Beaufort Michael J. Smith Field Airport"
+  },
+  "KMRH": {
+    "lat": 34.7335,
+    "lon": -76.6606,
+    "name": "Beaufort Michael J. Smith Field Airport"
+  },
+  "MRH": {
+    "lat": 34.7335,
+    "lon": -76.6606,
+    "name": "Beaufort Michael J. Smith Field Airport"
+  },
+  "QQT": {
+    "lat": 33.1779,
+    "lon": -96.5905,
+    "name": "McKinney National Airport"
+  },
+  "KTKI": {
+    "lat": 33.1779,
+    "lon": -96.5905,
+    "name": "McKinney National Airport"
+  },
+  "TKI": {
+    "lat": 33.1779,
+    "lon": -96.5905,
+    "name": "McKinney National Airport"
+  },
+  "QAE": {
+    "lat": -34.4532,
+    "lon": -58.5896,
+    "name": "San Fernando Airport"
+  },
+  "SADF": {
+    "lat": -34.4532,
+    "lon": -58.5896,
+    "name": "San Fernando Airport"
+  },
+  "QNA": {
+    "lat": 39.7852,
+    "lon": -104.5431,
+    "name": "Colorado Air and Space Port"
+  },
+  "KCFO": {
+    "lat": 39.7852,
+    "lon": -104.5431,
+    "name": "Colorado Air and Space Port"
+  },
+  "CFO": {
+    "lat": 39.7852,
+    "lon": -104.5431,
+    "name": "Colorado Air and Space Port"
+  },
+  "QQE": {
+    "lat": 40.0102,
+    "lon": -105.0474,
+    "name": "Erie Municipal Airport"
+  },
+  "KEIK": {
+    "lat": 40.0102,
+    "lon": -105.0474,
+    "name": "Erie Municipal Airport"
+  },
+  "EIK": {
+    "lat": 40.0102,
+    "lon": -105.0474,
+    "name": "Erie Municipal Airport"
+  },
+  "QTD": {
+    "lat": 35.998,
+    "lon": -89.4066,
+    "name": "Dyersburg Regional Airport"
+  },
+  "KDYR": {
+    "lat": 35.998,
+    "lon": -89.4066,
+    "name": "Dyersburg Regional Airport"
+  },
+  "DYR": {
+    "lat": 35.998,
+    "lon": -89.4066,
+    "name": "Dyersburg Regional Airport"
+  },
+  "QTL": {
+    "lat": 38.9458,
+    "lon": -104.57,
+    "name": "Colorado Springs Meadow Lake Airport"
+  },
+  "KFLY": {
+    "lat": 38.9458,
+    "lon": -104.57,
+    "name": "Colorado Springs Meadow Lake Airport"
+  },
+  "FLY": {
+    "lat": 38.9458,
+    "lon": -104.57,
+    "name": "Colorado Springs Meadow Lake Airport"
+  },
+  "QDW": {
+    "lat": 42.6294,
+    "lon": -83.9822,
+    "name": "Livingston County Spencer J. Hardy Airport"
+  },
+  "KOZW": {
+    "lat": 42.6294,
+    "lon": -83.9822,
+    "name": "Livingston County Spencer J. Hardy Airport"
+  },
+  "OZW": {
+    "lat": 42.6294,
+    "lon": -83.9822,
+    "name": "Livingston County Spencer J. Hardy Airport"
+  },
+  "QLZ": {
+    "lat": 37.9727,
+    "lon": -92.6905,
+    "name": "Camdenton Memorial-Lake Regional Airport"
+  },
+  "KOZS": {
+    "lat": 37.9727,
+    "lon": -92.6905,
+    "name": "Camdenton Memorial-Lake Regional Airport"
+  },
+  "OZS": {
+    "lat": 37.9727,
+    "lon": -92.6905,
+    "name": "Camdenton Memorial-Lake Regional Airport"
+  },
+  "QNN": {
+    "lat": 33.3116,
+    "lon": -84.7698,
+    "name": "Newnan Coweta County Airport"
+  },
+  "KCCO": {
+    "lat": 33.3116,
+    "lon": -84.7698,
+    "name": "Newnan Coweta County Airport"
+  },
+  "CCO": {
+    "lat": 33.3116,
+    "lon": -84.7698,
+    "name": "Newnan Coweta County Airport"
+  },
+  "QNP": {
+    "lat": 33.598,
+    "lon": -83.1383,
+    "name": "Greene County Regional Airport"
+  },
+  "KCPP": {
+    "lat": 33.598,
+    "lon": -83.1383,
+    "name": "Greene County Regional Airport"
+  },
+  "CPP": {
+    "lat": 33.598,
+    "lon": -83.1383,
+    "name": "Greene County Regional Airport"
+  },
+  "QNW": {
+    "lat": 39.6083,
+    "lon": -77.0077,
+    "name": "Carroll County Regional Airport"
+  },
+  "KDMW": {
+    "lat": 39.6083,
+    "lon": -77.0077,
+    "name": "Carroll County Regional Airport"
+  },
+  "DMW": {
+    "lat": 39.6083,
+    "lon": -77.0077,
+    "name": "Carroll County Regional Airport"
+  },
+  "QSL": {
+    "lat": 40.2797,
+    "lon": -83.1148,
+    "name": "Delaware Municipal Airport"
+  },
+  "KDLZ": {
+    "lat": 40.2797,
+    "lon": -83.1148,
+    "name": "Delaware Municipal Airport"
+  },
+  "DLZ": {
+    "lat": 40.2797,
+    "lon": -83.1148,
+    "name": "Delaware Municipal Airport"
+  },
+  "QTV": {
+    "lat": 36.3457,
+    "lon": -94.2193,
+    "name": "Bentonville Municipal Airport"
+  },
+  "KVBT": {
+    "lat": 36.3457,
+    "lon": -94.2193,
+    "name": "Bentonville Municipal Airport"
+  },
+  "VBT": {
+    "lat": 36.3457,
+    "lon": -94.2193,
+    "name": "Bentonville Municipal Airport"
+  },
+  "QDN": {
+    "lat": 31.880447,
+    "lon": -106.703506,
+    "name": "Doña Ana County International Jetport"
+  },
+  "KDNA": {
+    "lat": 31.880447,
+    "lon": -106.703506,
+    "name": "Doña Ana County International Jetport"
+  },
+  "QDY": {
+    "lat": 32.141582,
+    "lon": -111.174538,
+    "name": "Ryan Field (Tucson)"
+  },
+  "KRYN": {
+    "lat": 32.141582,
+    "lon": -111.174538,
+    "name": "Ryan Field (Tucson)"
+  },
+  "QET": {
+    "lat": 49.863335,
+    "lon": 6.788056,
+    "name": "Trier-Föhren Airfield"
+  },
+  "EDRT": {
+    "lat": 49.863335,
+    "lon": 6.788056,
+    "name": "Trier-Föhren Airfield"
+  },
+  "QMP": {
+    "lat": 52.379131,
+    "lon": 17.851624,
+    "name": "Powidz Air Base"
+  },
+  "EPPW": {
+    "lat": 52.379131,
+    "lon": 17.851624,
+    "name": "Powidz Air Base"
+  },
+  "QNE": {
+    "lat": 35.78133,
+    "lon": -80.303383,
+    "name": "Davidson County Airport"
+  },
+  "KEXX": {
+    "lat": 35.78133,
+    "lon": -80.303383,
+    "name": "Davidson County Airport"
+  },
+  "EXX": {
+    "lat": 35.78133,
+    "lon": -80.303383,
+    "name": "Davidson County Airport"
+  },
+  "QNI": {
+    "lat": 43.389309,
+    "lon": -99.840874,
+    "name": "Winner Regional Airport"
+  },
+  "KICR": {
+    "lat": 43.389309,
+    "lon": -99.840874,
+    "name": "Winner Regional Airport"
+  },
+  "ICR": {
+    "lat": 43.389309,
+    "lon": -99.840874,
+    "name": "Winner Regional Airport"
+  },
+  "QNJ": {
+    "lat": 35.601254,
+    "lon": -97.706223,
+    "name": "Sundance Airpark"
+  },
+  "KHSD": {
+    "lat": 35.601254,
+    "lon": -97.706223,
+    "name": "Sundance Airpark"
+  },
+  "HSD": {
+    "lat": 35.601254,
+    "lon": -97.706223,
+    "name": "Sundance Airpark"
+  },
+  "QNT": {
+    "lat": 33.434425,
+    "lon": -88.848625,
+    "name": "George M. Bryan Airport"
+  },
+  "KSTF": {
+    "lat": 33.434425,
+    "lon": -88.848625,
+    "name": "George M. Bryan Airport"
+  },
+  "QNZ": {
+    "lat": 35.214195,
+    "lon": -84.797913,
+    "name": "Cleveland Regional Jetport"
+  },
+  "KRZR": {
+    "lat": 35.214195,
+    "lon": -84.797913,
+    "name": "Cleveland Regional Jetport"
+  },
+  "QQP": {
+    "lat": 36.665558,
+    "lon": -76.320557,
+    "name": "Chesapeake Regional Airport"
+  },
+  "KCPK": {
+    "lat": 36.665558,
+    "lon": -76.320557,
+    "name": "Chesapeake Regional Airport"
+  },
+  "CPK": {
+    "lat": 36.665558,
+    "lon": -76.320557,
+    "name": "Chesapeake Regional Airport"
+  },
+  "QSB": {
+    "lat": 30.61235,
+    "lon": -81.462143,
+    "name": "Fernandina Beach Municipal Airport"
+  },
+  "KFHB": {
+    "lat": 30.61235,
+    "lon": -81.462143,
+    "name": "Fernandina Beach Municipal Airport"
+  },
+  "FHB": {
+    "lat": 30.61235,
+    "lon": -81.462143,
+    "name": "Fernandina Beach Municipal Airport"
+  },
+  "QSE": {
+    "lat": 29.805782,
+    "lon": -95.897949,
+    "name": "Houston Executive Airport"
+  },
+  "KTME": {
+    "lat": 29.805782,
+    "lon": -95.897949,
+    "name": "Houston Executive Airport"
+  },
+  "QSH": {
+    "lat": 30.522778,
+    "lon": -90.419205,
+    "name": "Hammond Northshore Regional Airport"
+  },
+  "KHDC": {
+    "lat": 30.522778,
+    "lon": -90.419205,
+    "name": "Hammond Northshore Regional Airport"
+  },
+  "HDC": {
+    "lat": 30.522778,
+    "lon": -90.419205,
+    "name": "Hammond Northshore Regional Airport"
+  },
+  "QTA": {
+    "lat": 29.506092,
+    "lon": -95.476753,
+    "name": "Houston Southwest Airport"
+  },
+  "KAXH": {
+    "lat": 29.506092,
+    "lon": -95.476753,
+    "name": "Houston Southwest Airport"
+  },
+  "AXH": {
+    "lat": 29.506092,
+    "lon": -95.476753,
+    "name": "Houston Southwest Airport"
+  },
+  "QTM": {
+    "lat": 34.861195,
+    "lon": -86.557457,
+    "name": "Huntsville Executive Airport"
+  },
+  "KMDQ": {
+    "lat": 34.861195,
+    "lon": -86.557457,
+    "name": "Huntsville Executive Airport"
+  },
+  "QTO": {
+    "lat": 40.553776,
+    "lon": -124.132385,
+    "name": "Rohnerville Airport"
+  },
+  "KFOT": {
+    "lat": 40.553776,
+    "lon": -124.132385,
+    "name": "Rohnerville Airport"
+  },
+  "QTW": {
+    "lat": 31.486238,
+    "lon": -97.318207,
+    "name": "McGregor Executive Airport"
+  },
+  "KPWG": {
+    "lat": 31.486238,
+    "lon": -97.318207,
+    "name": "McGregor Executive Airport"
+  },
+  "PWG": {
+    "lat": 31.486238,
+    "lon": -97.318207,
+    "name": "McGregor Executive Airport"
+  },
+  "KHTF": {
+    "lat": 42.382139,
+    "lon": -77.68211,
+    "name": "Hornell Municipal Airport"
+  },
+  "HTF": {
+    "lat": 42.382139,
+    "lon": -77.68211,
+    "name": "Hornell Municipal Airport"
+  },
+  "KGPC": {
+    "lat": 39.632596,
+    "lon": -86.813793,
+    "name": "Putnam County Regional Airport"
+  },
+  "GPC": {
+    "lat": 39.632596,
+    "lon": -86.813793,
+    "name": "Putnam County Regional Airport"
   }
 }

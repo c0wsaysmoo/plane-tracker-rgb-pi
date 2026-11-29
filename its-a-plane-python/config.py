@@ -26,12 +26,14 @@ def reload():
     global ZONE_HOME, LOCATION_HOME, TEMPERATURE_LOCATION
     global TEMPERATURE_UNITS, DISTANCE_UNITS, SPEED_UNITS
     global CLOCK_FORMAT, JOURNEY_CODE_SELECTED, JOURNEY_BLANK_FILLER
+    global AIRPORT_CODE_OVERRIDES, AIRPORT_NAME_OVERRIDES
     global BRIGHTNESS, BRIGHTNESS_NIGHT, NIGHT_BRIGHTNESS
     global NIGHT_START, NIGHT_END, GPIO_SLOWDOWN, HAT_PWM_ENABLED
     global LED_RGB_SEQUENCE, FORECAST_DAYS
     global FORECAST_MODE, FORECAST_HOURLY_START, FORECAST_HOURLY_END
     global MIN_ALTITUDE, MAX_FARTHEST, MAX_CLOSEST, EMAIL, BLOCKED_CALLSIGNS
     global AIRPORT_STATUS_LIST, ISS_ALERTS_ENABLED, WEATHER_ALERTS_ENABLED
+    global ISS_MIN_ELEVATION
     global MASTER_TRACKER, OTHER_TRACKER_HOSTNAMES
     global ROUTE_CACHE_ENABLED, ROUTE_CACHE_DAYS
     global API_SOURCE_ORDER, API_SOURCE_ENABLED
@@ -40,7 +42,7 @@ def reload():
     global TOMORROW_API_KEY, OPENSKY_CLIENT_ID, OPENSKY_CLIENT_SECRET
     global AIRLABS_API_KEYS, AIRLABS_API_KEY
     global FLIGHTAWARE_API_KEYS, FLIGHTAWARE_API_KEY, FLIGHTAWARE_MONTHLY_LIMIT
-    global FLIGHTRADAR24_KEY
+    global FLIGHTRADAR24_KEY, AIRNOW_API_KEY
 
     _cfg = _load(_CFG_PATH)
     _sec = _load(_SEC_PATH)
@@ -64,6 +66,18 @@ def reload():
     CLOCK_FORMAT          = _loc.get("clock_format", "12hr")
     JOURNEY_CODE_SELECTED = _loc.get("journey_code", "ORD")
     JOURNEY_BLANK_FILLER  = _loc.get("journey_blank_filler", " ? ")
+    # Optional display-only airport code swaps, e.g. {"XXX": "YYY"} shows YYY
+    # wherever XXX would appear (matrix, web mirror, stats maps).
+    AIRPORT_CODE_OVERRIDES = {
+        str(k).upper(): str(v)
+        for k, v in _loc.get("airport_code_overrides", {}).items()
+    }
+    # Optional airport NAME overrides for the web map/stats popups, keyed by the
+    # code as shown (include any display alias from AIRPORT_CODE_OVERRIDES).
+    AIRPORT_NAME_OVERRIDES = {
+        str(k).upper(): str(v)
+        for k, v in _loc.get("airport_name_overrides", {}).items()
+    }
 
     # Display
     BRIGHTNESS        = _disp.get("brightness", 100)
@@ -88,6 +102,7 @@ def reload():
     AIRPORT_STATUS_LIST    = _flt.get("airport_status_list", "")
     ISS_ALERTS_ENABLED     = _flt.get("iss_alerts_enabled", True)
     WEATHER_ALERTS_ENABLED = _flt.get("weather_alerts_enabled", True)
+    ISS_MIN_ELEVATION      = _flt.get("iss_min_elevation", 10)
 
     # Master / slave
     MASTER_TRACKER          = _ms.get("master_tracker", "")
@@ -120,6 +135,25 @@ def reload():
     FLIGHTAWARE_API_KEY       = FLIGHTAWARE_API_KEYS[0] if FLIGHTAWARE_API_KEYS else _sec.get("flightaware_api_key", "")
     FLIGHTAWARE_MONTHLY_LIMIT = _sec.get("flightaware_monthly_limit", 4.50)
     FLIGHTRADAR24_KEY         = _sec.get("flightradar24_key", "")
+    AIRNOW_API_KEY            = _sec.get("airnow_api_key", "")
+
+
+def display_airport_code(code):
+    """Map a real IATA code to what should be shown on the display.
+
+    Applies AIRPORT_CODE_OVERRIDES for display purposes only.
+    Unknown/blank codes are returned unchanged.
+    """
+    if not code:
+        return code
+    return AIRPORT_CODE_OVERRIDES.get(str(code).upper(), code)
+
+
+def airport_name_override(code):
+    """Return the overridden display name for a code, or "" if none."""
+    if not code:
+        return ""
+    return AIRPORT_NAME_OVERRIDES.get(str(code).upper(), "")
 
 
 # Initial load on import
