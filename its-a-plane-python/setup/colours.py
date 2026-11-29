@@ -39,6 +39,7 @@ PINK_DARK = graphics.Color(112, 0, 145)
 PINK_DARKER = graphics.Color(96, 1, 125)
 PURPLE = graphics.Color(128, 0, 128)
 DARK_PURPLE = graphics.Color(143, 37, 170)
+HAZARDOUS_MAUVE = graphics.Color(160, 106, 123)
 
 # Shades of Green
 LIMEGREEN = graphics.Color(50, 205, 50)
@@ -70,6 +71,5 @@ CYAN = graphics.Color(0, 255, 255)
 TEAL = graphics.Color(0, 165, 165)
 LIGHT_TEAL = graphics.Color(38, 198, 218)
 LIGHT_DARK_TEAL = graphics.Color(39, 166, 155)
-
 
 
