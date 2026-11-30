@@ -265,6 +265,11 @@ How the display looks while it is tracking a flight
 
 Showing a weather alert and an airport alert. If there are multiple alerts it cycles between them every 4 seconds.
 
+<img width="4080" height="3072" alt="PXL_20261129_203239595" src="https://github.com/user-attachments/assets/a767189d-b201-474f-880e-bebf7646b7c2" />
+
+If it boots up and it can't find the network after 90 seconds it'll create a hotspot and give you a QR code to connect to wifi
+
+
 
 ---
 
