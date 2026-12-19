@@ -1,9 +1,7 @@
 import requests
-import urllib3
 import socket
 import os
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from requests.adapters import HTTPAdapter
 
 # Pi B (server)
 SERVER_DOMAIN = "c0wsaysmoo.ddnsgeek.com"
@@ -41,12 +39,29 @@ def _api_url() -> str:
     return f"https://{_resolve_server_ip()}"
 
 
+class _CheckServerName(HTTPAdapter):
+    """
+    We connect by IP, but still check that the server's certificate is
+    really for SERVER_DOMAIN, so nobody in between can pose as the server.
+    """
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["assert_hostname"] = SERVER_DOMAIN
+        super().init_poolmanager(*args, **kwargs)
+
+
+def _session(api_url: str) -> requests.Session:
+    s = requests.Session()
+    s.mount(api_url, _CheckServerName())
+    s.headers["Host"] = SERVER_DOMAIN
+    return s
+
+
 def get_upload_token(api_url: str = "") -> str:
     """Request a new upload token from the server."""
     api_url = api_url or _api_url()
     try:
-        resp = requests.get(f"{api_url}/get-token", timeout=5,
-                            verify=False, headers={"Host": SERVER_DOMAIN})
+        with _session(api_url) as s:
+            resp = s.get(f"{api_url}/get-token", timeout=5)
         resp.raise_for_status()
         token_line = resp.text.strip()
         # Expecting format: "Your upload token: <token>"
@@ -73,10 +88,9 @@ def upload_map_to_server(local_path: str) -> str:
 
     upload_url = f"{api_url}/upload/{token}"
     try:
-        with open(local_path, "rb") as f:
+        with open(local_path, "rb") as f, _session(api_url) as s:
             files = {"file": f}
-            resp = requests.post(upload_url, files=files, timeout=10,
-                                 verify=False, headers={"Host": SERVER_DOMAIN})
+            resp = s.post(upload_url, files=files, timeout=10)
             resp.raise_for_status()
             # The server responds with "Uploaded as <filename>"
             uploaded_name = resp.text.strip().split("Uploaded as")[-1].strip()
