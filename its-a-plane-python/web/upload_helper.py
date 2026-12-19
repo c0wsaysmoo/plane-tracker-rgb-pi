@@ -7,9 +7,6 @@ from requests.adapters import HTTPAdapter
 SERVER_DOMAIN = "c0wsaysmoo.ddnsgeek.com"
 SERVER_URL = f"https://{SERVER_DOMAIN}"
 
-# Used only if every lookup below fails. Update if you ever notice it's stale.
-_FALLBACK_IP = "168.91.232.31"
-
 
 def _resolve_server_ip() -> str:
     """
@@ -18,7 +15,7 @@ def _resolve_server_ip() -> str:
     on some networks).
     1) DNS-over-HTTPS via Google (works even if local DNS is filtered)
     2) normal system DNS
-    3) last-known IP
+    3) if both fail, connect by name instead
     """
     try:
         r = requests.get("https://dns.google/resolve",
@@ -32,7 +29,7 @@ def _resolve_server_ip() -> str:
     try:
         return socket.gethostbyname(SERVER_DOMAIN)
     except Exception:
-        return _FALLBACK_IP
+        return SERVER_DOMAIN
 
 
 def _api_url() -> str:
