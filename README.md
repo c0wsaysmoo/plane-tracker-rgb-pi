@@ -1,4 +1,4 @@
-##Quick note: There was an error in the Upload_helper.py that bypassed the DDNS and went straight for the hardcoded IP which changed. The updated one should fix it and fix it for future IP changes. If you have the old file, it'll no longer upload the maps for the email links until you update that file. My bad I'm still trying to figure this coding thing out. 
+## Quick note: There was an error in the Upload_helper.py that bypassed the DDNS and went straight for the hardcoded IP which changed. The updated one should fix it and fix it for future IP changes. If you have the old file, it'll no longer upload the maps for the email links until you update that file. The maps will continue regardless to be saved on your clock and accessible from the local webpage. My bad I'm still trying to figure this coding thing out. 
 
 ## Overview
 
