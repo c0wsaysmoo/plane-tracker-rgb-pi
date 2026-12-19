@@ -1,7 +1,3 @@
-## Quick note: 
-
-There was an error in the Upload_helper.py that bypassed the DDNS and went straight for the hardcoded IP which changed. The updated one should fix it and fix it for future IP changes. If you have the old file, it'll no longer upload the maps for the email links until you update that file. The maps will continue regardless to be saved on your clock and accessible from the local webpage. My bad I'm still trying to figure this coding thing out. 
-
 ## Overview
 
 A passion project years in the making. The tracker runs as a system service on a Raspberry Pi driving a 64×32 RGB LED matrix and is configured entirely through a web UI. It shows the time, weather, moon phases, overhead flights, active alerts, and can track specific flights end-to-end. Multiple clocks in the same house sync intelligently so you're never burning duplicate API credits. With all of the vibe coding flight trackers, I'm not sure how many people are still using this.
