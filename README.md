@@ -631,6 +631,6 @@ Same as step 4 above: go to http://hostname.local:8080, click "Configuration", f
 Optional: Add a Power Button
 If you'd like to add a power button, you can solder the button to the **GND/SCL** pins on the bonnet. Then, run the following commands:
 ```
-git clone https://github.com/Howchoo/pi-power-button.git
-./pi-power-button/script/install
+grep -q '^dtoverlay=gpio-shutdown' /boot/firmware/config.txt || echo 'dtoverlay=gpio-shutdown' | sudo tee -a /boot/firmware/config.txt
+sudo reboot
 ```
