@@ -67,7 +67,8 @@ def _ensure_config():
             "forecast_days": 3,
             "forecast_mode": "daily",
             "forecast_hourly_start": "05:00",
-            "forecast_hourly_end": "09:00"
+            "forecast_hourly_end": "09:00",
+            "animated_weather_icons": True
         },
         "flights": {
             "min_altitude": 2000,
