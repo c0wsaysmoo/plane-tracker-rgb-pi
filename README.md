@@ -4,7 +4,7 @@ A passion project years in the making. The tracker runs as a system service on a
 
 ---
 
-## What's New (November 2026)
+## What's New
 
 **Animated weather icons**
 - The weather icons on the clock display have small animations. Can toggle them on or off in the webUI. They are on by default.
