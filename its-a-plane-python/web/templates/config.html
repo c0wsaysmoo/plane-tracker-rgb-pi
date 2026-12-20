@@ -429,6 +429,10 @@ function renderForm() {
           <label>Hourly Window End (HH:MM)</label>
           <input id="forecast_hourly_end" value="${disp.forecast_hourly_end||'09:00'}">
         </div>
+        <div class="field checkbox">
+          <input id="animated_weather_icons" type="checkbox" ${disp.animated_weather_icons!==false?'checked':''}>
+          <label for="animated_weather_icons">Animated Weather Icons</label>
+        </div>
       </div>
     </div>
 
@@ -730,6 +734,7 @@ function collectConfig() {
         forecast_mode:          gv('forecast_mode'),
         forecast_hourly_start:  gv('forecast_hourly_start'),
         forecast_hourly_end:    gv('forecast_hourly_end'),
+        animated_weather_icons: gc('animated_weather_icons'),
       },
       flights: {
         min_altitude: gi('min_altitude'),
