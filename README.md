@@ -634,3 +634,16 @@ If you'd like to add a power button, you can solder the button to the **GND/SCL*
 grep -q '^dtoverlay=gpio-shutdown' /boot/firmware/config.txt || echo 'dtoverlay=gpio-shutdown' | sudo tee -a /boot/firmware/config.txt
 sudo reboot
 ```
+---
+
+## Disclaimer & Usage
+
+**Use at your own risk.** This project is provided "as is", with no warranty of any kind. I'm not responsible for any damage, injury, data loss, fire, electrical problems, dead SD cards, fried Pis, panels, or bonnets, API overage charges, or anything else that happens from building, wiring, soldering, powering, or running this project. Working with soldering irons and power supplies carries real risk. If you're not comfortable doing it, don't.
+
+**Flight data is for fun only.** Flight, weather, alert, and air quality information comes from third-party services and may be wrong, late, or missing. Don't use this clock for navigation, aviation, safety, emergency, or travel decisions. Check official sources.
+
+**API keys and costs are your responsibility.** You're responsible for your own API accounts, keys, usage, and any charges, and for following each provider's terms of service. Keep an eye on your usage on the config page.
+
+**Not for resale.** This is a free, personal passion project. Please don't sell it: no selling pre-built clocks or kits running this software, no selling SD card images, and no charging for the software or any part of it, without my written permission. Building one for yourself, or as a gift, is totally fine. If you want to do something commercial with it, message me first.
+
+**Not affiliated** with OpenSky, ADSB.lol, AirLabs, FlightAware, Flightradar24, Tomorrow.io, AirNow, Adafruit, or Raspberry Pi. All trademarks and airline logos belong to their respective owners.
