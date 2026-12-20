@@ -11,7 +11,8 @@ Responsibilities:
 
 import logging
 import math
-from time import time
+import threading
+from time import sleep, time
 
 import requests
 
@@ -69,6 +70,26 @@ HTTP_HEADERS = {"User-Agent": "its-a-plane/1.0 (Raspberry Pi flight tracker)"}
 # Prevents a rate-limit block from being prolonged by constant retries.
 _PRIMARY_FAIL_THRESHOLD = 3
 _PRIMARY_BACKOFF_SECS   = 900   # 15 minutes
+
+# adsb.fi allows 1 request/second per client. The zone scan and the tracked-flight
+# callsign search run back-to-back in one grab cycle (and the web lookup can fire
+# at any time), so without spacing the second request often lands within the same
+# second and gets HTTP 429. Module-level so every OpenSkyClient instance shares it.
+_PRIMARY_MIN_INTERVAL = 1.1     # seconds between primary-source requests
+_primary_req_lock     = threading.Lock()
+_primary_last_req     = 0.0
+
+
+def _primary_get(url):
+    """GET against the primary source, spaced at least _PRIMARY_MIN_INTERVAL
+    after the previous primary request from this process."""
+    global _primary_last_req
+    with _primary_req_lock:
+        wait = _primary_last_req + _PRIMARY_MIN_INTERVAL - time()
+        if wait > 0:
+            sleep(wait)
+        _primary_last_req = time()
+    return requests.get(url, headers=HTTP_HEADERS, timeout=10)
 
 TOKEN_URL = (
     "https://auth.opensky-network.org/auth/realms/opensky-network"
@@ -216,11 +237,7 @@ class OpenSkyClient:
         radius_nm = max(1, int(_math.ceil(_math.sqrt(half_w**2 + half_h**2))))
 
         try:
-            resp = requests.get(
-                _ZONE_URL.format(lat=lat_c, lon=lon_c, radius=radius_nm),
-                headers=HTTP_HEADERS,
-                timeout=10,
-            )
+            resp = _primary_get(_ZONE_URL.format(lat=lat_c, lon=lon_c, radius=radius_nm))
             if resp.status_code != 200:
                 logger.error(f"[{PRIMARY_NAME}] Zone fetch failed: HTTP {resp.status_code}")
                 return None
@@ -341,13 +358,9 @@ class OpenSkyClient:
         """
         callsign_clean = callsign.strip()
         try:
-            resp = requests.get(
-                _CALLSIGN_URL.format(callsign=callsign_clean),
-                headers=HTTP_HEADERS,
-                timeout=10,
-            )
+            resp = _primary_get(_CALLSIGN_URL.format(callsign=callsign_clean))
             if resp.status_code != 200:
-                logger.error(f"[{PRIMARY_NAME}] Callsign search failed: HTTP {resp.status_code}")
+                logger.error(f"[{PRIMARY_NAME}] Callsign search failed for {callsign_clean}: HTTP {resp.status_code}")
                 return None
             data = resp.json()
             ac_list = data.get("ac", [])
