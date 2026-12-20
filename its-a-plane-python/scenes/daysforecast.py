@@ -1,7 +1,10 @@
+import time
 from collections import Counter
 from datetime import datetime, timedelta
 from PIL import Image
 
+import config as _config
+from utilities import icon_anim
 from utilities.animator import Animator
 from setup import colours, fonts, frames, screen
 from utilities.temperature import grab_forecast, grab_hourly_forecast
@@ -166,6 +169,14 @@ class DaysForecastScene(object):
         self._redraw_forecast = True
         self._cached_forecast = None
 
+        # Daily mode: is today's icon showing its night version right now?
+        self._today_night = None
+
+        # Animated icons: (x, y, code, anim) for each icon now on screen
+        self._anim_slots = []
+        self._anim_step = None
+        self._anim_dirty = False
+
         try:
             from config import FORECAST_MODE as _mode
             self._forecast_mode = _mode
@@ -226,9 +237,11 @@ class DaysForecastScene(object):
 
         if len(self._data):
             self._redraw_forecast = True
+            self._anim_slots = []
             return
 
         if self.overhead.tracked_data is not None:
+            self._anim_slots = []
             if not self._redraw_forecast:
                 self.draw_square(0, 12, 64, 32, colours.BLACK)
                 self._redraw_forecast = True
@@ -238,6 +251,13 @@ class DaysForecastScene(object):
         eff_mode = self._effective_mode()
         mode_changed = eff_mode != self._active_mode
 
+        # Daily mode: redraw (from cache) when today's icon crosses sunrise/sunset.
+        # Checked at the top of each minute, like the clock's colour change.
+        if (eff_mode == "daily" and not mode_changed and now.second == 0
+                and self._today_night is not None
+                and self._is_night_now() != self._today_night):
+            self._redraw_forecast = True
+
         need_fetch = (
             self._cached_forecast is None
             or self._last_hour != current_hour
@@ -246,6 +266,7 @@ class DaysForecastScene(object):
 
         if self._last_hour != current_hour or self._redraw_forecast or mode_changed:
 
+            self._anim_slots = []
             if self._last_hour is not None:
                 self.draw_square(0, 12, 64, 32, colours.BLACK)
 
@@ -277,11 +298,65 @@ class DaysForecastScene(object):
             else:
                 self._render_daily(forecast)
 
+    @Animator.KeyFrame.add(1)
+    def animate_forecast_icons(self, count):
+        """Repaint just the animated pixels of the forecast icons.
+
+        On by default; toggled live by display.animated_weather_icons in the
+        web settings. Turning it off puts the icons back to their still image.
+        """
+        if not self._anim_slots:
+            return
+        # Never paint over flight screens or the wifi setup screen
+        if (len(self._data) or self.overhead.tracked_data is not None
+                or getattr(self, "wifi_setup_active", False)):
+            return
+
+        if not getattr(_config, "ANIMATED_WEATHER_ICONS", True):
+            if self._anim_dirty:
+                for x0, y0, _code, anim in self._anim_slots:
+                    for x, y, r, g, b in icon_anim.static(anim):
+                        self.canvas.SetPixel(x0 + x, y0 + y, r, g, b)
+                self._anim_dirty = False
+            return
+
+        step = int(time.monotonic() * icon_anim.FPS)
+        if step == self._anim_step:
+            return
+        self._anim_step = step
+        t = step / float(icon_anim.FPS)
+        for x0, y0, code, anim in self._anim_slots:
+            for x, y, r, g, b in icon_anim.frame(code, anim, t):
+                self.canvas.SetPixel(x0 + x, y0 + y, r, g, b)
+        self._anim_dirty = True
+
+    def _is_night_now(self):
+        """True once today's sunset has passed. It's a day forecast, so the
+        night icon lasts only until the next day's slot takes over; before
+        sunrise the new day still shows its day icon.
+
+        Uses the clock scene's sunset (today_sunset), or the daily forecast
+        cache if that isn't today's. None if unknown.
+        """
+        now = datetime.now().astimezone()
+        today = now.date()
+        ss = getattr(self, "today_sunset", None)
+        try:
+            if not (ss and ss.astimezone().date() == today):
+                ss = _load_sun_map().get(today, (None, None))[1]
+            if ss is None:
+                return None
+            return now >= ss
+        except Exception:
+            return None
+
     def _render_daily(self, forecast):
         offset = 1
         space_width = screen.WIDTH // 3
         now = datetime.now().astimezone()
         today_local = now.date()
+        night = self._is_night_now()
+        self._today_night = night
 
         for day in forecast:
             raw_start = day["startTime"]
@@ -293,6 +368,15 @@ class DaysForecastScene(object):
 
             day_name = local_time.strftime("%a")
             icon = day["values"]["weatherCodeFullDay"]
+            # Today after sunset: use the night icon (until midnight, when
+            # the next day's slot takes over with its day icon).
+            # _draw_slot falls back to the day icon if there's no night one.
+            if entry_date == today_local and night:
+                try:
+                    code = int(icon)
+                    icon = code * 10 + 1 if code < 10000 else code - code % 10 + 1
+                except (TypeError, ValueError):
+                    pass
             min_temp = f"{day['values']['temperatureMin']:.0f}"
             max_temp = f"{day['values']['temperatureMax']:.0f}"
 
@@ -366,6 +450,29 @@ class DaysForecastScene(object):
                 for px in range(w):
                     r, g, b = pixels[px, py]
                     self.canvas.SetPixel(px + icon_x, py + ICON_POSITION, r, g, b)
+            try:
+                try:
+                    south = float(getattr(_config, "LOCATION_HOME", [0])[0]) < 0
+                except (TypeError, ValueError, IndexError):
+                    south = False
+                # Same moon phase the date uses (Tomorrow.io moonPhase 0-7,
+                # fetched by DateScene); 0 new, 2 first quarter, 4 full, 6 last
+                # quarter, so phase/8 is the cycle fraction. Fall back to the
+                # calculated phase until the date has one.
+                mp = getattr(self, "today_moonphase", None)
+                try:
+                    phase = (int(mp) % 8) / 8.0 if mp is not None else None
+                except (TypeError, ValueError):
+                    phase = None
+                anim = icon_anim.prepare(icon, rgb, moon_phase=phase, south=south)
+                if anim:
+                    # Keep a swaying cloud inside this slot (and off column 0)
+                    room = min(icon_x - offset, offset + space_width - (icon_x + w))
+                    anim["margin"] = max(0, min(anim.get("margin", 0), room - 1))
+            except Exception:
+                anim = []
+            if anim:
+                self._anim_slots.append((icon_x, ICON_POSITION, icon, anim))
 
         graphics.DrawText(self.canvas, TEXT_FONT, max_temp_x, TEMP_POSITION, MAX_T_COLOUR, max_temp)
         graphics.DrawText(self.canvas, TEXT_FONT, min_temp_x, TEMP_POSITION, MIN_T_COLOUR, min_temp)
