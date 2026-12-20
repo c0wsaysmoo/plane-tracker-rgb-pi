@@ -6,6 +6,10 @@ A passion project years in the making. The tracker runs as a system service on a
 
 ## What's New (November 2026)
 
+**Animated weather icons**
+- The weather icons on the clock display have small animations. Can toggle them on or off in the webUI. They are on by default.
+- The current day weather icon will switch to the version at sunset.
+
 **Easier setup**
 - **One-command installer** — `setup/install.sh` does the whole install for you: packages, the matrix library, the bonnet, the panel test, the service, and everything below. If the Pi reboots or your SSH connection drops part-way, run it again and it picks up where it left off.
 - **WiFi setup hotspot** — if the clock can't find its WiFi (new router, moved house), it opens a **PlaneTracker-Setup** network and shows a QR code on the display. Scan it with your phone, pick your network, done.
