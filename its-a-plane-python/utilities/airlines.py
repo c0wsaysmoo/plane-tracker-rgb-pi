@@ -284,6 +284,10 @@ def _load():
         try:
             with open(CACHE_FILE, "r", encoding="utf-8") as f:
                 _db = json.load(f)
+            # Re-apply overrides: the cached file may predate additions to
+            # _OVERRIDES (otherwise overrides only apply at download time,
+            # so editing the table does nothing on an existing install).
+            _db.update(_OVERRIDES)
             _loaded = True
             return
         except Exception:
