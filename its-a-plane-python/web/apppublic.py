@@ -1280,4 +1280,15 @@ def api_unknowns_dismiss():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False)
+    # Web port is configurable: WEB_PORT in the environment (default 8080).
+    # Set WEB_PORT=80 for a plain http://<pi>/ URL - needs root or
+    # CAP_NET_BIND_SERVICE for ports below 1024, so if binding fails we fall
+    # back to 8080 instead of dying and taking the web UI down with us.
+    _port = int(os.environ.get("WEB_PORT", "8080"))
+    try:
+        app.run(host="0.0.0.0", port=_port, debug=False, use_reloader=False)
+    except PermissionError:
+        logging.error(
+            "No permission to bind port %s (ports <1024 need root or "
+            "CAP_NET_BIND_SERVICE); falling back to 8080.", _port)
+        app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False)
