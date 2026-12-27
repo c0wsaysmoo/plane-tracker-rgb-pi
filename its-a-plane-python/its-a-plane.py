@@ -137,8 +137,10 @@ if __name__ == "__main__":
     # Start the web UI in a background thread of this process (one Python
     # process instead of two — saves ~30 MB on a Pi 3; logs go to the journal)
     from web.apppublic import app as _flask_app
+    from utilities.web_port import get_web_port
+    _web_port = get_web_port()
     def _run_flask():
-        _flask_app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False)
+        _flask_app.run(host="0.0.0.0", port=_web_port, debug=False, use_reloader=False)
     threading.Thread(target=_run_flask, daemon=True).start()
 
     # Start display loop
