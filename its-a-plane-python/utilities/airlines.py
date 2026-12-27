@@ -25,6 +25,7 @@ _OVERRIDES = {
     # United Express operators
     "GJS": "United Express",   "CPZ": "United Express",
     "ASH": "United Express",   "G7":  "United Express",
+    "UCA": "United Express",
     # Delta Connection operators
     "EDV": "Delta Connection", "ASQ": "Delta Connection",
     # Dual-brand (brand resolved by the route lookup per flight)
@@ -284,6 +285,8 @@ def _load():
         try:
             with open(CACHE_FILE, "r", encoding="utf-8") as f:
                 _db = json.load(f)
+            # The cached file may predate changes to _OVERRIDES
+            _db.update(_OVERRIDES)
             _loaded = True
             return
         except Exception:
