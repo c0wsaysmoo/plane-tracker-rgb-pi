@@ -1280,4 +1280,5 @@ def api_unknowns_dismiss():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False)
+    from utilities.web_port import get_web_port
+    app.run(host="0.0.0.0", port=get_web_port(), debug=False, use_reloader=False)
