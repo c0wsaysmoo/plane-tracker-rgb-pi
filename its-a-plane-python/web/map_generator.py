@@ -42,6 +42,19 @@ def align_to_reference_tile(lon, ref_lon):
         lon += 360
     return lon
 
+def unwrap_from(points, start_lon):
+    """
+    Make longitudes continuous along a path, working outward from start_lon.
+    Aligning each point on its own instead would make a path that crosses the
+    edge of the map tile jump 360 degrees and draw a line across the world.
+    """
+    out = []
+    prev = start_lon
+    for lat, lon in points:
+        prev = align_to_reference_tile(lon, prev)
+        out.append([lat, prev])
+    return out
+
 def generate_closest_map(entries, filename="closest.html"):
     m = folium.Map(location=LOCATION_HOME[:2], zoom_start=10)
     unit_label = get_unit_label()
@@ -106,8 +119,6 @@ def generate_farthest_map(entries, filename="farthest.html"):
             ref_lon = plane_lon
 
         plane_lon  = align_to_reference_tile(plane_lon, ref_lon)
-        origin_lon = align_to_reference_tile(origin_lon, ref_lon)
-        dest_lon   = align_to_reference_tile(dest_lon, ref_lon)  # safe — handles None
 
         dist_origin = entry.get("distance_origin") or 0
         dist_dest   = entry.get("distance_destination") or 0
@@ -127,43 +138,47 @@ def generate_farthest_map(entries, filename="farthest.html"):
         """
 
         folium.Marker([plane_lat, plane_lon], popup=plane_popup, icon=folium.Icon(color=color)).add_to(m)
-        folium.CircleMarker([origin_lat, origin_lon], radius=5, color=color, fill=True, fill_color=color,
-                            popup=f"{entry.get('origin','UNK')} Airport\nDistance: {dist_origin:.2f} {unit_label}").add_to(m)
-        if dest_lat is not None and dest_lon is not None:
-            folium.CircleMarker([dest_lat, dest_lon], radius=5, color=color, fill=True, fill_color=color,
-                                popup=f"{entry.get('destination','UNK')} Airport\nDistance: {dist_dest:.2f} {unit_label}").add_to(m)
 
         # --- Actual flight path (trail) — solid line ---
         trail = entry.get("trail", [])
-        orig_lon_raw = entry.get("origin_longitude") or origin_lon
         if trail:
             # trail is oldest-first (trail[0] = first ADS-B contact).
             # Prepend a great-circle arc from origin to fill coverage gaps
             # (e.g. transoceanic legs where ADS-B was absent).
             interpolated = great_circle_points(
-                [origin_lat, orig_lon_raw], trail[0], steps=50
+                [origin_lat, origin_lon], trail[0], steps=50
             )
             for i in range(len(trail) - 1):
                 arc = great_circle_points(trail[i], trail[i + 1], steps=20)
                 interpolated.extend(arc[1:])
             if not interpolated:
                 interpolated = trail
-            trail_aligned = [[lat, align_to_reference_tile(lon, ref_lon)] for lat, lon in interpolated]
-            folium.PolyLine(trail_aligned, color=color, weight=2, opacity=0.9,
+            # Unwrap backwards from the plane so the line meets its marker
+            flown = unwrap_from(interpolated[::-1], plane_lon)[::-1]
+            folium.PolyLine(flown, color=color, weight=2, opacity=0.9,
                             tooltip=f"Flown: {entry.get('origin','')}→current").add_to(m)
         else:
-            gc1 = great_circle_points([origin_lat, orig_lon_raw], [plane_lat, plane_lon])
-            gc1 = [[lat, align_to_reference_tile(lon, ref_lon)] for lat, lon in gc1]
-            folium.PolyLine(gc1, color=color, weight=2, opacity=0.9,
+            gc1 = great_circle_points([origin_lat, origin_lon], [plane_lat, plane_lon])
+            flown = unwrap_from(gc1[::-1], plane_lon)[::-1]
+            folium.PolyLine(flown, color=color, weight=2, opacity=0.9,
                             tooltip=f"Path: {entry.get('origin','')} to Current").add_to(m)
 
         # --- Remaining path — dashed great circle (only if destination known) ---
-        dest_lon_raw = entry.get("destination_longitude")
-        if dest_lat is not None and dest_lon_raw is not None:
-            gc2 = great_circle_points([plane_lat, plane_lon], [dest_lat, dest_lon_raw])
-            gc2 = [[lat, align_to_reference_tile(lon, ref_lon)] for lat, lon in gc2]
+        if dest_lat is not None and dest_lon is not None:
+            gc2 = great_circle_points([plane_lat, plane_lon], [dest_lat, dest_lon])
+            gc2 = unwrap_from(gc2, plane_lon)
             folium.PolyLine(gc2, color=color, weight=2, opacity=0.9, dash_array="5,5",
                             tooltip=f"Remaining: current→{entry.get('destination','')}").add_to(m)
+            dest_lon = gc2[-1][1]
+
+        # Airport dots go where their lines end, which may be on the
+        # neighbouring copy of the world
+        origin_lon = flown[0][1]
+        folium.CircleMarker([origin_lat, origin_lon], radius=5, color=color, fill=True, fill_color=color,
+                            popup=f"{entry.get('origin','UNK')} Airport\nDistance: {dist_origin:.2f} {unit_label}").add_to(m)
+        if dest_lat is not None and dest_lon is not None:
+            folium.CircleMarker([dest_lat, dest_lon], radius=5, color=color, fill=True, fill_color=color,
+                                popup=f"{entry.get('destination','UNK')} Airport\nDistance: {dist_dest:.2f} {unit_label}").add_to(m)
 
         all_locs.append([plane_lat, plane_lon])
         all_locs.append([origin_lat, origin_lon])
